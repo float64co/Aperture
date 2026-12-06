@@ -1,0 +1,27 @@
+#pragma once
+#include <string>
+
+#include "parse/decode.hpp"
+
+namespace photon {
+
+enum Pair {
+  kBrand = 1,  // white on black: the "Float64" tag
+  kTitle,      // blue on white: title bar
+  kGood, kBad, kWarn, kInfo,  // accents: green / red / yellow / cyan
+  kMenu,       // white on black: menu bar and drop-downs
+  kCatBase     // per-category pairs follow
+};
+
+enum class Cat { Tcp, Http, Tls, Udp, Dns, Icmp, Arp, Rst, Irc, Other, Count };
+
+Cat categorize(const PacketInfo& i);
+const char* catLabel(Cat c);
+
+int themeCount();
+const char* themeName(int index);
+void applyTheme(int index);  // (re)initialises colour pairs; call after start_color()
+int catAttr(Cat c);          // curses attribute for a category in the active theme
+inline int rowAttr(const PacketInfo& i) { return catAttr(categorize(i)); }
+
+}  // namespace photon

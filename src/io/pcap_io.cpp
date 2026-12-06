@@ -1,0 +1,153 @@
+#include "io/pcap_io.hpp"
+
+#include <cmath>
+#include <cstring>
+
+namespace photon {
+namespace {
+
+using Clock = std::chrono::system_clock;
+
+Clock::time_point toTime(std::uint64_t sec, std::uint64_t nsec) {
+  return Clock::time_point{} + std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(sec) + std::chrono::nanoseconds(nsec));
+}
+
+constexpr std::uint32_t kMaxRecord = 1u << 24;
+
+}  // namespace
+
+std::uint32_t PcapReader::u32(const unsigned char* p) const {
+  return swap_ ? (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3]
+               : (std::uint32_t(p[3]) << 24) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[1]) << 8) | p[0];
+}
+std::uint16_t PcapReader::u16(const unsigned char* p) const {
+  return swap_ ? std::uint16_t((p[0] << 8) | p[1]) : std::uint16_t((p[1] << 8) | p[0]);
+}
+
+bool PcapReader::open(const std::string& path, std::string& err) {
+  in_.open(path, std::ios::binary);
+  if (!in_) { err = "cannot open " + path; return false; }
+  unsigned char h[24];
+  in_.read(reinterpret_cast<char*>(h), 4);
+  if (in_.gcount() != 4) { err = path + ": file too short"; return false; }
+  if (h[0] == 0x0a && h[1] == 0x0d && h[2] == 0x0d && h[3] == 0x0a) {
+    ng_ = true;
+    in_.seekg(0);
+    return true;
+  }
+  in_.read(reinterpret_cast<char*>(h + 4), 20);
+  if (in_.gcount() != 20) { err = path + ": truncated pcap header"; return false; }
+  std::uint32_t magic = std::uint32_t(h[0]) | (std::uint32_t(h[1]) << 8) | (std::uint32_t(h[2]) << 16) | (std::uint32_t(h[3]) << 24);
+  if (magic == 0xa1b2c3d4) { swap_ = false; nano_ = false; }
+  else if (magic == 0xa1b23c4d) { swap_ = false; nano_ = true; }
+  else if (magic == 0xd4c3b2a1) { swap_ = true; nano_ = false; }
+  else if (magic == 0x4d3cb2a1) { swap_ = true; nano_ = true; }
+  else { err = path + ": not a pcap or pcapng file"; return false; }
+  unsigned link = u32(h + 20);
+  if (link != 1) { err = path + ": unsupported link type " + std::to_string(link) + " (only Ethernet is supported)"; return false; }
+  return true;
+}
+
+bool PcapReader::next(RawPacket& out) { return ng_ ? nextNg(out) : nextClassic(out); }
+
+bool PcapReader::nextClassic(RawPacket& out) {
+  unsigned char h[16];
+  in_.read(reinterpret_cast<char*>(h), 16);
+  if (in_.gcount() != 16) return false;
+  std::uint32_t sec = u32(h), frac = u32(h + 4), incl = u32(h + 8), orig = u32(h + 12);
+  if (incl > kMaxRecord) { err_ = "corrupt record length"; return false; }
+  out.data.resize(incl);
+  in_.read(reinterpret_cast<char*>(out.data.data()), incl);
+  if (static_cast<std::uint32_t>(in_.gcount()) != incl) { err_ = "truncated record"; return false; }
+  out.ts = toTime(sec, nano_ ? frac : std::uint64_t(frac) * 1000);
+  out.wireLen = orig;
+  return true;
+}
+
+bool PcapReader::nextNg(RawPacket& out) {
+  for (;;) {
+    unsigned char h[8];
+    in_.read(reinterpret_cast<char*>(h), 8);
+    if (in_.gcount() != 8) return false;
+    // The section header decides byte order; its block type reads the same either way.
+    bool isShb = h[0] == 0x0a && h[1] == 0x0d && h[2] == 0x0d && h[3] == 0x0a;
+    std::uint32_t type, len;
+    if (isShb) {
+      unsigned char bom[4];
+      in_.read(reinterpret_cast<char*>(bom), 4);
+      if (in_.gcount() != 4) return false;
+      swap_ = !(bom[0] == 0x4d && bom[1] == 0x3c && bom[2] == 0x2b && bom[3] == 0x1a);
+      type = 0x0a0d0d0a;
+      len = u32(h + 4);
+      ifaces_.clear();
+      if (len < 12 || len > kMaxRecord) { err_ = "corrupt section header"; return false; }
+      in_.seekg(static_cast<std::streamoff>(len) - 12, std::ios::cur);
+      continue;
+    }
+    type = u32(h);
+    len = u32(h + 4);
+    if (len < 12 || len > kMaxRecord) { err_ = "corrupt block length"; return false; }
+    std::vector<unsigned char> body(len - 12);
+    in_.read(reinterpret_cast<char*>(body.data()), static_cast<std::streamsize>(body.size()));
+    if (static_cast<std::size_t>(in_.gcount()) != body.size()) { err_ = "truncated block"; return false; }
+    in_.seekg(4, std::ios::cur);  // trailing length
+
+    if (type == 1 && body.size() >= 8) {  // Interface Description Block
+      Iface f;
+      f.link = u16(body.data());
+      for (std::size_t o = 8; o + 4 <= body.size();) {
+        unsigned code = u16(&body[o]), l = u16(&body[o + 2]);
+        if (code == 0) break;
+        if (code == 9 && l == 1 && o + 5 <= body.size()) {
+          unsigned v = body[o + 4];
+          f.tick = (v & 0x80) ? std::pow(2.0, -double(v & 0x7f)) : std::pow(10.0, -double(v));
+        }
+        o += 4 + ((l + 3) & ~3u);
+      }
+      ifaces_.push_back(f);
+    } else if (type == 6 && body.size() >= 20) {  // Enhanced Packet Block
+      unsigned id = u32(body.data());
+      if (id >= ifaces_.size() || ifaces_[id].link != 1) continue;
+      std::uint64_t ticks = (std::uint64_t(u32(&body[4])) << 32) | u32(&body[8]);
+      std::uint32_t cap = u32(&body[12]), orig = u32(&body[16]);
+      if (20 + std::size_t(cap) > body.size()) { err_ = "corrupt packet block"; return false; }
+      double secs = double(ticks) * ifaces_[id].tick;
+      std::uint64_t whole = static_cast<std::uint64_t>(secs);
+      out.ts = toTime(whole, static_cast<std::uint64_t>((secs - double(whole)) * 1e9));
+      out.data.assign(body.begin() + 20, body.begin() + 20 + cap);
+      out.wireLen = orig;
+      return true;
+    } else if (type == 3 && body.size() >= 4) {  // Simple Packet Block (no timestamp)
+      std::uint32_t orig = u32(body.data());
+      std::size_t cap = std::min<std::size_t>(orig, body.size() - 4);
+      out.data.assign(body.begin() + 4, body.begin() + 4 + static_cast<std::ptrdiff_t>(cap));
+      out.wireLen = orig;
+      out.ts = Clock::time_point{};
+      return true;
+    }
+  }
+}
+
+bool PcapWriter::open(const std::string& path, std::string& err) {
+  out_.open(path, std::ios::binary | std::ios::trunc);
+  if (!out_) { err = "cannot write " + path; return false; }
+  auto le32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) out_.put(static_cast<char>((v >> (8 * i)) & 0xff)); };
+  auto le16 = [&](std::uint16_t v) { out_.put(static_cast<char>(v & 0xff)); out_.put(static_cast<char>(v >> 8)); };
+  le32(0xa1b2c3d4); le16(2); le16(4); le32(0); le32(0); le32(262144); le32(1);
+  return true;
+}
+
+void PcapWriter::write(const RawPacket& p) {
+  auto le32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) out_.put(static_cast<char>((v >> (8 * i)) & 0xff)); };
+  auto us = std::chrono::duration_cast<std::chrono::microseconds>(p.ts.time_since_epoch()).count();
+  if (us < 0) us = 0;
+  le32(static_cast<std::uint32_t>(us / 1000000));
+  le32(static_cast<std::uint32_t>(us % 1000000));
+  le32(static_cast<std::uint32_t>(p.data.size()));
+  le32(p.wireLen ? p.wireLen : static_cast<std::uint32_t>(p.data.size()));
+  out_.write(reinterpret_cast<const char*>(p.data.data()), static_cast<std::streamsize>(p.data.size()));
+}
+
+void PcapWriter::close() { if (out_.is_open()) out_.close(); }
+
+}  // namespace photon

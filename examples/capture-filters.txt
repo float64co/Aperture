@@ -1,0 +1,20 @@
+# Capture filters: used with  photon -c "expression"
+# They are compiled to a kernel BPF program (Linux), so unwanted packets are
+# dropped before Photon ever sees them. Only these terms are pushed to the kernel:
+#   tcp udp icmp icmpv6 arp ip ipv6   port/sport/dport N[-M]   host/src host/dst host ADDR (IPv4/IPv6 literals)
+#   net/src net/dst net A.B.C.D/N     len/ttl OP N    and/or/not and parentheses
+# Other terms (dns, http, contains, ...) still work, but are applied by Photon after capture.
+
+Only HTTPS:                     tcp and port 443
+Web traffic:                    tcp and (port 80 or port 443)
+DNS traffic:                    udp and port 53
+One host:                       host 192.168.1.10
+One host's web traffic:         host 192.168.1.10 and tcp and port 443
+Subnet only:                    net 192.168.1.0/24
+Not SSH (handy over ssh):       not port 22
+Everything except noise:        not (arp or port 5353 or port 1900 or port 67 or port 68)
+Pings:                          icmp or icmpv6
+Connection starts only:         tcp and len < 80
+IRC:                            tcp and (port 6667 or port 6697)
+IPv6 only:                      ipv6
+Large frames:                   len > 1400

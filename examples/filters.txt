@@ -1,0 +1,77 @@
+# Photon display filters. One per line:  name: expression
+# Load them with:  photon --presets examples/filters.txt     (then press P)
+# Full syntax: see examples/README.md
+
+# ---- Web -------------------------------------------------------------------
+Web (HTTP, TLS, QUIC):          http or tls or quic
+HTTPS port only:                tcp and port 443
+Cleartext HTTP:                 http
+HTTP requests only:             http and dport 80
+HTTP/2 and QUIC:                http2 or quic
+TLS handshakes:                 tls and contains "Hello"
+TLS to one site (SNI):          name example.com
+Legacy / weak TLS offered:      tls and contains "legacy ciphers"
+
+# ---- DNS -------------------------------------------------------------------
+DNS and mDNS:                   dns or mdns
+DNS failures (NXDOMAIN etc.):   dns and (contains "NXDOMAIN" or contains "SERVFAIL" or contains "REFUSED")
+DNS not on port 53:             dns and not port 53
+Everything about one name:      name example.com or contains "example.com"
+
+# ---- Cleartext secrets and risky protocols -----------------------------------
+Cleartext login protocols:      ftp or telnet or pop3 or imap or smtp or irc
+Likely credentials:             contains "password" or contains "passwd" or contains "authorization: basic" or contains "PASS "
+HTTP basic auth:                http and contains "authorization: basic"
+FTP / Telnet / POP3:            ftp or telnet or pop3
+Legacy SMB1:                    smb and contains "SMB1"
+
+# ---- TCP health --------------------------------------------------------------
+New connections (SYN):          flag syn and not flag ack
+Handshake replies (SYN/ACK):    flag syn,ack
+Connection resets:              flag rst
+Connection teardown (FIN):      flag fin
+Anything the analyzer flagged:  expert
+Retransmissions:                expert "retransmission"
+Duplicate ACKs:                 expert "duplicate ack"
+Zero window (stalled receiver): expert "zero window"
+Lost or out-of-order segments:  expert "out-of-order"
+
+# ---- Chat / remote access / misc services ---------------------------------------
+IRC:                            irc or port 6667 or port 6697
+SSH:                            ssh or port 22
+RDP:                            port 3389
+SMB / Windows file sharing:     smb or port 445
+MQTT / IoT:                     mqtt
+NTP time sync:                  ntp
+DHCP:                           dhcp
+
+# ---- ICMP and ARP ------------------------------------------------------------
+Ping and ICMP errors:           icmp or icmpv6
+Ping requests:                  icmp and contains "echo request"
+Traceroute (TTL expired):       icmp and contains "time exceeded"
+ARP:                            arp
+ARP who-has questions:          arp and contains "who has"
+
+# ---- LAN noise: show it, or hide it ----------------------------------------------
+LAN chatter:                    arp or mdns or ssdp or dhcp or net 224.0.0.0/4
+Hide LAN chatter:               not (arp or mdns or ssdp or dhcp or net 224.0.0.0/4)
+Broadcast frames:               mac ff:ff:ff:ff:ff:ff
+
+# ---- Addresses and sizes ---------------------------------------------------------
+Local loopback:                 net 127.0.0.0/8
+Private network sources:        src net 10.0.0.0/8 or src net 172.16.0.0/12 or src net 192.168.0.0/16
+Leaving a 192.168 LAN:          src net 192.168.0.0/16 and not dst net 192.168.0.0/16
+IPv6 only:                      ipv6
+IPv4 only:                      ip
+Big packets (>1400 bytes):      len > 1400
+Tiny packets (<70 bytes):       len < 70
+Low TTL (<10):                  ttl < 10
+Ephemeral source ports:         sport 32768-65535
+
+# ---- Combining ---------------------------------------------------------------------
+Web, minus two public resolvers: (tcp and port 443) and not (host 1.1.1.1 or host 8.8.8.8)
+Everything except DNS and TLS:  not (dns or tls)
+
+# ---- Marks and flows (press m to mark; Tab to see flow numbers) ---------------------
+Marked packets:                 marked
+Flow number 1:                  flow 1

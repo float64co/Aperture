@@ -1,0 +1,90 @@
+#include "session/session.hpp"
+
+#include <chrono>
+
+#include "bpf/bpf.hpp"
+#include "capture/pcap_file_source.hpp"
+
+namespace photon {
+
+bool Session::start(const SessionOptions& opt, std::string& err) {
+  if (!opt.captureFilter.empty()) {
+    filter_ = Filter::compile(opt.captureFilter, err);
+    if (!filter_) { err = "capture filter: " + err; return false; }
+  }
+  if (!opt.readFile.empty()) {
+    auto f = std::make_unique<PcapFileSource>();
+    if (!f->open(opt.readFile, err)) return false;
+    src_ = std::move(f);
+  } else {
+    src_ = makeCaptureSource();
+    if (!src_) { err = "no live capture backend for this platform yet; use -r FILE to read a capture file"; return false; }
+    src_->setBufferMegabytes(opt.ringMb);
+    if (!src_->open(opt.iface, err)) return false;
+    if (filter_ && filter_->root()) {
+      BpfProgram prog;
+      std::string e;
+      if (!compileBpf(*filter_, prog, e)) note_ = "kernel filter not used: " + e;
+      else if (prog.insns.empty()) note_ = "capture filter runs after capture (nothing in it can run in the kernel)";
+      else if (!src_->setKernelFilter(prog.insns, e)) note_ = "kernel filter not attached: " + e;
+      else note_ = "capture filter: " + std::to_string(prog.pushed) + " of " + std::to_string(prog.total) + " terms run in the kernel" +
+                   (prog.exact ? "" : ", the rest right after capture");
+    }
+  }
+  desc_ = src_->describe();
+  running_ = true;
+  th_ = std::thread([this] { run(); });
+  return true;
+}
+
+void Session::stop() {
+  running_ = false;
+  if (th_.joinable()) th_.join();
+  if (src_) src_->close();
+}
+
+void Session::run() {
+  while (running_) {
+    if (buffered() >= kMaxInbox) {  // UI is behind: wait rather than grow without bound
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      continue;
+    }
+    RawPacket raw;
+    if (!src_->next(raw, 100)) {
+      if (src_->finished()) break;
+      continue;
+    }
+    DecodedPacket dp;
+    dp.info = decode(raw.data.data(), raw.data.size(), raw.wireLen);
+    if (filter_ && filter_->root()) {
+      FilterTarget t;
+      t.info = &dp.info;
+      t.data = raw.data.data();
+      t.len = raw.data.size();
+      t.wireLen = raw.wireLen;
+      if (!filter_->matches(t)) { ++rejected_; continue; }
+    }
+    dp.raw = std::move(raw);
+    std::lock_guard<std::mutex> lk(mu_);
+    inbox_.push_back(std::move(dp));
+  }
+  eof_ = src_->finished();
+}
+
+std::size_t Session::drain(std::vector<DecodedPacket>& out, std::size_t max) {
+  std::lock_guard<std::mutex> lk(mu_);
+  std::size_t n = 0;
+  while (n < max && !inbox_.empty()) {
+    out.push_back(std::move(inbox_.front()));
+    inbox_.pop_front();
+    ++n;
+  }
+  return n;
+}
+
+std::size_t Session::buffered() const {
+  std::lock_guard<std::mutex> lk(mu_);
+  return inbox_.size();
+}
+
+}  // namespace photon

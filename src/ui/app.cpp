@@ -1,0 +1,1067 @@
+#include "ui/app.hpp"
+
+#include "ui/curses_compat.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <functional>
+#include <fstream>
+#include <map>
+
+#include "core/store.hpp"
+#include "core/stream.hpp"
+#include "filter/filter.hpp"
+#include "io/pcap_io.hpp"
+#include "net/resolver.hpp"
+#include "parse/decode.hpp"
+#include "session/session.hpp"
+#include "ui/theme.hpp"
+#include "ui/widgets.hpp"
+
+namespace photon {
+namespace {
+
+using SteadyClock = std::chrono::steady_clock;
+
+std::string pad(const std::string& s, int w) {
+  if (w <= 0) return "";
+  if (static_cast<int>(s.size()) > w) return s.substr(0, static_cast<std::size_t>(w));
+  return s + std::string(static_cast<std::size_t>(w) - s.size(), ' ');
+}
+std::string padL(const std::string& s, int w) {
+  if (static_cast<int>(s.size()) >= w) return s.substr(s.size() - static_cast<std::size_t>(w));
+  return std::string(static_cast<std::size_t>(w) - s.size(), ' ') + s;
+}
+
+std::string fmtClock(TimePoint tp) {
+  std::time_t t = std::chrono::system_clock::to_time_t(tp);
+  auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count() % 1000;
+  char b[32], out[48];
+  std::strftime(b, sizeof b, "%H:%M:%S", std::localtime(&t));
+  std::snprintf(out, sizeof out, "%s.%03d", b, static_cast<int>(ms < 0 ? ms + 1000 : ms));
+  return out;
+}
+
+double secsBetween(TimePoint a, TimePoint b) { return std::chrono::duration<double>(b - a).count(); }
+
+std::string fmtSecs(double s) {
+  char b[32];
+  std::snprintf(b, sizeof b, "%.6f", s);
+  return b;
+}
+
+std::string defaultSaveName() {
+  std::time_t t = std::time(nullptr);
+  char b[64];
+  std::strftime(b, sizeof b, "photon-%Y%m%d-%H%M%S.pcap", std::localtime(&t));
+  return b;
+}
+
+bool readable(const std::string& p) { return !p.empty() && std::ifstream(p).good(); }
+
+enum class View { Packets, Flows };
+
+struct App {
+  explicit App(const AppOptions& o) : opt(o), store(o.maxPackets), theme(o.theme) {}
+
+  AppOptions opt;
+  Store store;
+  Session session;
+  Resolver resolver;
+
+  // list state
+  int sel = 0, top = 0;
+  std::uint64_t selNo = 0;
+  bool follow = true, paused = false;
+  int timeMode = 0, nameMode = 1, theme = 0, panelScroll = 0;
+  std::uint64_t panelNo = 0;
+  bool showHex = true, showLegend = false;
+  int splitAdj = 0;
+  int listY = 3, listH = 5;  // cached for mouse hit-testing
+
+  std::string status;
+  SteadyClock::time_point statusUntil{};
+  std::string lastFind;
+  std::vector<std::string> filterHist, findHist, saveHist;
+  std::vector<Preset> presets;
+  std::string presetsFrom, captureNote;
+  int flowSort = 0;
+
+  // ---------------------------------------------------------------- helpers
+  void setStatus(const std::string& m, double secs = 4) {
+    status = m;
+    statusUntil = SteadyClock::now() + std::chrono::milliseconds(static_cast<int>(secs * 1000));
+  }
+
+  // Moves decoded packets into the store for at most ~30 ms, so the screen stays responsive under heavy load.
+  void pump() {
+    if (paused) return;
+    const auto deadline = SteadyClock::now() + std::chrono::milliseconds(30);
+    std::vector<DecodedPacket> batch;
+    do {
+      batch.clear();
+      if (session.drain(batch, 2000) == 0) break;
+      for (auto& d : batch) store.add(std::move(d.raw), std::move(d.info));
+    } while (SteadyClock::now() < deadline);
+  }
+
+  std::string nameOf(const std::string& ip) const {
+    if (nameMode == 0) return "";
+    return nameMode == 1 ? store.learnedFrom(ip) : store.nameFor(ip);
+  }
+
+  std::string endpoint(const PacketInfo& i, bool src) const {
+    const std::string& a = src ? i.src : i.dst;
+    std::string shown = a;
+    if (i.ipProto >= 0) {
+      std::string n = nameOf(a);
+      if (!n.empty()) shown = n;
+    }
+    if (i.hasPorts) {
+      if (shown.find(':') != std::string::npos) shown = "[" + shown + "]";
+      shown += ":" + std::to_string(src ? i.sport : i.dport);
+    }
+    return shown;
+  }
+
+  const char* nameModeLabel() const { return nameMode == 0 ? "off" : nameMode == 1 ? "from DNS in capture" : "DNS + reverse lookups"; }
+
+  // Selected packet number -> index in the visible list.
+  void syncSelection() {
+    const auto& vis = store.visible();
+    const int count = static_cast<int>(vis.size());
+    if (count == 0) { sel = 0; selNo = 0; return; }
+    if (follow) sel = count - 1;
+    else {
+      sel = static_cast<int>(std::lower_bound(vis.begin(), vis.end(), selNo) - vis.begin());
+      sel = std::clamp(sel, 0, count - 1);
+    }
+    selNo = vis[static_cast<std::size_t>(sel)];
+  }
+
+  void moveSel(int delta) {
+    const int count = static_cast<int>(store.visible().size());
+    if (!count) return;
+    sel = std::clamp(sel + delta, 0, count - 1);
+    selNo = store.visible()[static_cast<std::size_t>(sel)];
+    follow = delta > 0 && sel == count - 1;
+  }
+
+  void jumpToIndex(int idx) {
+    const int count = static_cast<int>(store.visible().size());
+    if (!count) return;
+    sel = std::clamp(idx, 0, count - 1);
+    selNo = store.visible()[static_cast<std::size_t>(sel)];
+    follow = false;
+  }
+
+  bool jumpToPacket(std::uint64_t no) {
+    const auto& vis = store.visible();
+    auto it = std::lower_bound(vis.begin(), vis.end(), no);
+    if (it == vis.end() || *it != no) {
+      setStatus("packet #" + std::to_string(no) + " is hidden by the current filter (press / and clear it)");
+      return false;
+    }
+    jumpToIndex(static_cast<int>(it - vis.begin()));
+    return true;
+  }
+
+  const Captured* selected() const { return selNo ? store.find(selNo) : nullptr; }
+
+  bool applyFilter(const std::string& expr) {
+    std::string err;
+    if (!store.setFilter(expr, err)) { setStatus("filter: " + err); return false; }
+    syncSelection();
+    setStatus(expr.empty() ? "filter cleared" : "filter applied: " + std::to_string(store.visible().size()) + " packets match", 3);
+    return true;
+  }
+
+  void loadPresets() {
+    std::vector<std::string> cands;
+    if (!opt.presetsPath.empty()) cands.push_back(opt.presetsPath);
+    if (const char* e = std::getenv("PHOTON_PRESETS")) cands.push_back(e);
+    if (const char* h = std::getenv("HOME")) cands.push_back(std::string(h) + "/.config/photon/filters.txt");
+    cands.push_back("examples/filters.txt");
+    cands.push_back("/usr/local/share/photon/examples/filters.txt");
+    cands.push_back("/usr/share/photon/examples/filters.txt");
+    for (auto& c : cands) {
+      if (!readable(c)) continue;
+      std::vector<std::string> errs;
+      presets = photon::loadPresets(c, errs);
+      presetsFrom = c;
+      if (!errs.empty()) setStatus("presets: " + errs[0], 6);
+      return;
+    }
+  }
+
+
+  // ------------------------------------------------------------------ menus
+  struct MenuItem {
+    std::string label, key;
+    std::function<void()> action;           // empty + label "-" = separator
+    std::function<bool()> checked = nullptr;
+  };
+  struct Menu {
+    std::string title;
+    std::vector<MenuItem> items;
+    int x = 0, w = 0;  // title position on the bar (set when drawn)
+  };
+  std::vector<Menu> menus;
+  bool wantQuit = false;
+
+  static MenuItem sep() { return {"-", "", nullptr, nullptr}; }
+  static bool isSep(const MenuItem& m) { return m.label == "-"; }
+
+  void buildMenus() {
+    auto key = [this](int k) { return [this, k] { handleKey(k); }; };
+    menus = {
+        {"File", {
+            {"Save shown packets...", "w", key('w')},
+            {"Save marked packets...", "W", key('W')},
+            sep(),
+            {"Quit", "q", [this] { wantQuit = true; }},
+        }},
+        {"Capture", {
+            {"Pause / resume", "Space", key(' '), [this] { return paused; }},
+            {"Follow newest packets", "G", key('G'), [this] { return follow; }},
+        }},
+        {"View", {
+            {"Flows (conversations)", "Tab", key('\t')},
+            {"Statistics", "s", key('s')},
+            {"Cleartext credentials", "c", key('c')},
+            sep(),
+            {"Hex dump", "h", key('h'), [this] { return showHex; }},
+            {"Colour legend", "L", key('L'), [this] { return showLegend; }},
+            {"Time format", "r", key('r')},
+            {"Host names", "d", key('d')},
+            {"Colour theme", "T", key('T')},
+            sep(),
+            {"Bigger packet list", "+", key('+')},
+            {"Smaller packet list", "-", key('-')},
+        }},
+        {"Packet", {
+            {"Full detail", "Enter", key('\n')},
+            {"Follow TCP stream", "t", key('t')},
+            sep(),
+            {"Mark / unmark", "m", key('m')},
+            {"Next marked packet", "M", key('M')},
+            sep(),
+            {"Hide this flow", "x", key('x')},
+            {"Show hidden flows", "X", key('X')},
+        }},
+        {"Filter", {
+            {"Edit display filter...", "/", key('/')},
+            {"Preset filters...", "P", key('P')},
+            {"Clear filter", "", [this] { applyFilter(""); }},
+            sep(),
+            {"Find text...", "f", key('f')},
+            {"Find next", "n", key('n')},
+            {"Find previous", "N", key('N')},
+        }},
+        {"Help", {
+            {"Keys, filter syntax, about", "?", key('?')},
+        }},
+    };
+  }
+
+  // Draws the bar on row 1; `open` is the highlighted menu (or -1).
+  void drawMenuBar(int open) {
+    attron(COLOR_PAIR(kMenu) | A_BOLD);
+    mvhline(1, 0, ' ', COLS);
+    int x = 1;
+    for (std::size_t i = 0; i < menus.size(); ++i) {
+      std::string t = " " + menus[i].title + " ";
+      menus[i].x = x;
+      menus[i].w = static_cast<int>(t.size());
+      if (x + menus[i].w > COLS) break;
+      if (static_cast<int>(i) == open) attron(COLOR_PAIR(kTitle));
+      mvprintw(1, x, "%s", t.c_str());
+      if (static_cast<int>(i) == open) attroff(COLOR_PAIR(kTitle)), attron(COLOR_PAIR(kMenu) | A_BOLD);
+      x += menus[i].w + 1;
+    }
+    const char* hint = "F10 / click: menu ";
+    if (COLS > x + static_cast<int>(std::strlen(hint)) + 2) { attroff(A_BOLD); mvprintw(1, COLS - static_cast<int>(std::strlen(hint)), "%s", hint); }
+    attroff(COLOR_PAIR(kMenu) | A_BOLD);
+  }
+
+  int menuAt(int x, int y) const {
+    if (y != 1) return -1;
+    for (std::size_t i = 0; i < menus.size(); ++i)
+      if (menus[i].w && x >= menus[i].x && x < menus[i].x + menus[i].w) return static_cast<int>(i);
+    return -1;
+  }
+
+  void drawDropdown(int mi, int sel, int& bx, int& by, int& bw, int& bh) {
+    const Menu& m = menus[static_cast<std::size_t>(mi)];
+    int w = 12;
+    for (auto& it : m.items) w = std::max(w, static_cast<int>(it.label.size() + it.key.size()) + 10);
+    bw = std::min(w, COLS);
+    bh = static_cast<int>(m.items.size()) + 2;
+    bx = std::min(m.x, std::max(0, COLS - bw));
+    by = 2;
+    attron(COLOR_PAIR(kMenu));
+    for (int r = 0; r < bh; ++r) mvhline(by + r, bx, ' ', bw);
+    mvaddch(by, bx, ACS_ULCORNER); mvhline(by, bx + 1, ACS_HLINE, bw - 2); mvaddch(by, bx + bw - 1, ACS_URCORNER);
+    mvaddch(by + bh - 1, bx, ACS_LLCORNER); mvhline(by + bh - 1, bx + 1, ACS_HLINE, bw - 2); mvaddch(by + bh - 1, bx + bw - 1, ACS_LRCORNER);
+    for (int r = 1; r < bh - 1; ++r) { mvaddch(by + r, bx, ACS_VLINE); mvaddch(by + r, bx + bw - 1, ACS_VLINE); }
+    for (std::size_t i = 0; i < m.items.size(); ++i) {
+      const MenuItem& it = m.items[i];
+      int y = by + 1 + static_cast<int>(i);
+      if (isSep(it)) { mvhline(y, bx + 1, ACS_HLINE, bw - 2); continue; }
+      bool on = static_cast<int>(i) == sel;
+      if (on) attron(A_REVERSE);
+      mvhline(y, bx + 1, ' ', bw - 2);
+      std::string box = it.checked ? (it.checked() ? "[x] " : "[ ] ") : "    ";
+      mvprintw(y, bx + 1, "%s%s", box.c_str(), it.label.c_str());
+      if (!it.key.empty()) mvprintw(y, bx + bw - 2 - static_cast<int>(it.key.size()), "%s", it.key.c_str());
+      if (on) attroff(A_REVERSE);
+    }
+    attroff(COLOR_PAIR(kMenu));
+  }
+
+  void runMenu(int mi) {
+    auto firstSel = [&](int m) {
+      const auto& items = menus[static_cast<std::size_t>(m)].items;
+      for (std::size_t i = 0; i < items.size(); ++i) if (!isSep(items[i])) return static_cast<int>(i);
+      return 0;
+    };
+    int sel = firstSel(mi);
+    std::function<void()> chosen;
+    timeout(150);
+    for (;;) {
+      pump();
+      drawPacketsNoRefresh();
+      drawMenuBar(mi);
+      int bx, by, bw, bh;
+      drawDropdown(mi, sel, bx, by, bw, bh);
+      refresh();
+      int ch = getch();
+      if (ch == ERR || ch == KEY_RESIZE) continue;
+      const auto& items = menus[static_cast<std::size_t>(mi)].items;
+      const int n = static_cast<int>(items.size());
+      if (ch == 27 || ch == KEY_F(10) || ch == 'q') break;
+      if (ch == KEY_LEFT) { mi = (mi + static_cast<int>(menus.size()) - 1) % static_cast<int>(menus.size()); sel = firstSel(mi); }
+      else if (ch == KEY_RIGHT) { mi = (mi + 1) % static_cast<int>(menus.size()); sel = firstSel(mi); }
+      else if (ch == KEY_DOWN || ch == 'j') { do sel = (sel + 1) % n; while (isSep(items[static_cast<std::size_t>(sel)])); }
+      else if (ch == KEY_UP || ch == 'k') { do sel = (sel + n - 1) % n; while (isSep(items[static_cast<std::size_t>(sel)])); }
+      else if (ch == '\n' || ch == KEY_ENTER) { chosen = items[static_cast<std::size_t>(sel)].action; break; }
+      else if (ch == KEY_MOUSE) {
+        MEVENT me;
+        if (getmouse(&me) != OK) continue;
+        if (!(me.bstate & (BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED))) continue;
+        int over = menuAt(me.x, me.y);
+        if (over >= 0) {
+          if (over == mi) break;  // click the open title again: close
+          mi = over;
+          sel = firstSel(mi);
+        } else if (me.x > bx && me.x < bx + bw - 1 && me.y > by && me.y < by + bh - 1) {
+          std::size_t i = static_cast<std::size_t>(me.y - by - 1);
+          if (!isSep(items[i])) { chosen = items[i].action; break; }
+        } else {
+          break;  // click anywhere else closes the menu
+        }
+      }
+    }
+    timeout(100);
+    if (chosen) chosen();
+  }
+
+  // ------------------------------------------------------------ packet view
+  std::vector<StyledLine> analysisLines(const Captured& c, int pw) const {
+    std::vector<StyledLine> out;
+    out.push_back({"ANALYSIS", A_BOLD | A_UNDERLINE, 0});
+    auto push = [&](const std::string& t, int attr) { for (auto& w : wrapText(t, pw)) out.push_back({w, attr, 0}); };
+    for (auto& n : c.info.notes) {
+      bool bad = n.rfind("EXPERT:", 0) == 0 || n.rfind("!!", 0) == 0;
+      push(n, bad ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
+    }
+    if (c.info.ipProto >= 0) {
+      for (bool src : {true, false}) {
+        const std::string& ip = src ? c.info.src : c.info.dst;
+        std::uint64_t no = 0;
+        std::string learned = store.learnedFrom(ip, &no);
+        std::string name = learned.empty() ? (nameMode == 2 ? store.nameFor(ip) : "") : learned;
+        if (!name.empty())
+          push(std::string(src ? "Source " : "Dest   ") + ip + " is " + name +
+                   (learned.empty() ? " (reverse lookup)" : " (from the DNS answer in packet #" + std::to_string(no) + ")"), COLOR_PAIR(kInfo));
+      }
+    }
+    if (const Flow* f = store.flow(c.flowId)) {
+      push("Flow #" + std::to_string(f->id) + ": " + f->state + ", " + fmtCount(f->totalPackets()) + " packets, " + fmtBytes(f->totalBytes()) +
+               ", " + fmtDuration(secsBetween(f->first, f->last)) + (f->expertCount ? ", " + std::to_string(f->expertCount) + " problem(s)" : ""), A_NORMAL);
+    }
+    out.push_back({"", 0, 0});
+    out.push_back({"TEXT IN PAYLOAD (" + std::to_string(c.info.strings.size()) + ")", A_BOLD | A_UNDERLINE, 0});
+    if (c.info.strings.empty()) out.push_back({"(none found)", A_DIM, 0});
+    for (auto& t : c.info.strings) push("> " + t, COLOR_PAIR(kGood));
+    return out;
+  }
+
+  void drawLegend(int y) {
+    mvhline(y, 0, ACS_HLINE, COLS);
+    int x = 1;
+    for (int k = 0; k < static_cast<int>(Cat::Count); ++k) {
+      Cat c = static_cast<Cat>(k);
+      std::string l = std::string(" ") + catLabel(c) + " ";
+      if (x + static_cast<int>(l.size()) >= COLS) break;
+      attron(catAttr(c));
+      mvprintw(y, x, "%s", l.c_str());
+      attroff(catAttr(c));
+      x += static_cast<int>(l.size()) + 1;
+    }
+  }
+
+  void drawPackets() {
+    drawPacketsNoRefresh();
+    refresh();
+  }
+
+  void drawPacketsNoRefresh() {
+    erase();
+    drawTitleBar();
+    drawMenuBar(-1);
+    const auto& vis = store.visible();
+    const int count = static_cast<int>(vis.size());
+
+    // filter / status bar
+    {
+      mvhline(2, 0, ' ', COLS);
+      attron(A_BOLD);
+      mvprintw(2, 1, "Filter:");
+      attroff(A_BOLD);
+      std::string f = store.filterText();
+      std::string right = fmtCount(static_cast<std::uint64_t>(count)) + " shown / " + fmtCount(store.totalSeen()) + " captured";
+      if (store.hiddenFlows()) right += "  " + std::to_string(store.hiddenFlows()) + " flow(s) hidden";
+      if (store.markedCount()) right += "  " + std::to_string(store.markedCount()) + " marked";
+      if (std::uint64_t d = session.drops()) right += "  " + fmtCount(d) + " DROPPED";
+      right += follow ? "  [FOLLOW]" : "";
+      right += paused ? "  [PAUSED +" + fmtCount(session.buffered()) + "]" : "";
+      right += session.eof() && session.buffered() == 0 ? "  [END OF FILE]" : "";
+      int rx = std::max(10, COLS - static_cast<int>(right.size()) - 1);
+      if (f.empty()) { attron(A_DIM); mvprintw(2, 9, "none  (press / to filter, P for presets)"); attroff(A_DIM); }
+      else { attron(COLOR_PAIR(kInfo) | A_BOLD); mvprintw(2, 9, "%.*s", std::max(0, rx - 10), f.c_str()); attroff(COLOR_PAIR(kInfo) | A_BOLD); }
+      attron(session.drops() ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
+      mvprintw(2, rx, "%s", right.c_str());
+      attroff(session.drops() ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
+    }
+
+    // layout
+    const int avail = std::max(6, LINES - 6);
+    listH = std::clamp(avail * 55 / 100 + splitAdj, 3, std::max(3, avail - 3));
+    const int bodyH = avail - listH;
+    listY = 4;
+    const int tw = 12;
+    const int pre = 2 + 7 + 1 + tw + 1, post = 1 + 7 + 1 + 5 + 1;
+    const int rest = COLS - pre - post;
+    const int addrW = std::clamp((rest - 24) / 2, 10, 38);
+
+    // column header
+    {
+      attron(A_BOLD | A_UNDERLINE);
+      mvhline(3, 0, ' ', COLS);
+      std::string tl = timeMode == 0 ? "Time" : timeMode == 1 ? "Rel (s)" : "Delta (s)";
+      std::string h = "   " + padL("No.", 7) + " " + pad(tl, tw) + " " + pad("Source", addrW) + " " + pad("Destination", addrW) + " " +
+                      pad("Proto", 7) + " " + padL("Len", 5) + " Info";
+      mvprintw(3, 0, "%.*s", COLS, h.c_str());
+      attroff(A_BOLD | A_UNDERLINE);
+    }
+
+    syncSelection();
+    if (sel < top) top = sel;
+    if (sel >= top + listH) top = sel - listH + 1;
+    top = std::clamp(top, 0, std::max(0, count - listH));
+
+    for (int row = 0; row < listH; ++row) {
+      int i = top + row;
+      if (i >= count) break;
+      const Captured* c = store.find(vis[static_cast<std::size_t>(i)]);
+      if (!c) continue;
+      const bool isSel = i == sel;
+      const int attr = rowAttr(c->info) | (isSel ? A_REVERSE : 0);
+      std::string ts;
+      if (timeMode == 0) ts = fmtClock(c->raw.ts);
+      else if (timeMode == 1) ts = padL(fmtSecs(secsBetween(store.firstTime(), c->raw.ts)), tw);
+      else {
+        const Captured* prev = i > 0 ? store.find(vis[static_cast<std::size_t>(i - 1)]) : nullptr;
+        ts = padL(prev ? fmtSecs(secsBetween(prev->raw.ts, c->raw.ts)) : "0.000000", tw);
+      }
+      std::string line = padL(std::to_string(c->no), 7) + " " + pad(ts, tw) + " " + pad(endpoint(c->info, true), addrW) + " " +
+                         pad(endpoint(c->info, false), addrW) + " " + pad(c->info.proto, 7) + " " + padL(std::to_string(c->raw.wireLen), 5) + " " +
+                         c->info.summary;
+      attron(attr);
+      mvhline(listY + row, 0, ' ', COLS);
+      mvprintw(listY + row, 2, "%.*s", std::max(0, COLS - 2), line.c_str());
+      if (c->marked) mvaddch(listY + row, 0, '*');
+      if (!c->expert.empty()) mvaddch(listY + row, 1, '!');
+      attroff(attr);
+    }
+
+    // separator or legend
+    const int sepY = listY + listH;
+    if (showLegend) drawLegend(sepY); else mvhline(sepY, 0, ACS_HLINE, COLS);
+
+    // detail + hex + analysis
+    const int bodyTop = sepY + 1;
+    const int bodyRows = bodyH - 1;
+    const Captured* c = selected();
+    const int kHexW = 74;
+    const bool panel = COLS >= kHexW + 32;
+    const int leftW = panel ? kHexW : COLS - 2;
+    if (c && bodyRows > 0) {
+      if (c->no != panelNo) { panelNo = c->no; panelScroll = 0; }
+      int r = bodyTop;
+      auto put = [&](const std::string& t, int attr) {
+        if (r >= bodyTop + bodyRows) return;
+        attron(attr);
+        mvprintw(r++, 1, "%.*s", leftW, t.c_str());
+        attroff(attr);
+      };
+      put("Packet #" + std::to_string(c->no) + (c->flowId ? "   flow #" + std::to_string(c->flowId) : "") + "   " +
+              std::to_string(c->raw.data.size()) + " of " + std::to_string(c->raw.wireLen) + " bytes captured", A_BOLD);
+      for (auto& e : c->expert) put("! " + e, COLOR_PAIR(kBad) | A_BOLD);
+      for (auto& l : c->info.detail) put(l, A_NORMAL);
+      if (showHex) {
+        ++r;
+        std::size_t rows = static_cast<std::size_t>(std::max(0, bodyTop + bodyRows - r));
+        for (auto& l : hexdump(c->raw.data.data(), std::min(c->raw.data.size(), rows * 16))) put(l, A_NORMAL);
+      }
+      if (panel) {
+        const int px = kHexW + 2, pw = COLS - px - 1;
+        mvvline(bodyTop, px - 2, ACS_VLINE, bodyRows);
+        auto lines = analysisLines(*c, pw);
+        const int total = static_cast<int>(lines.size());
+        panelScroll = std::clamp(panelScroll, 0, std::max(0, total - bodyRows));
+        for (int k = 0; k < bodyRows && panelScroll + k < total; ++k) {
+          const auto& ln = lines[static_cast<std::size_t>(panelScroll + k)];
+          attron(ln.attr);
+          mvprintw(bodyTop + k, px, "%.*s", pw, ln.text.c_str());
+          attroff(ln.attr);
+        }
+        if (total > bodyRows) {
+          attron(A_DIM);
+          mvprintw(LINES - 2, std::max(px, COLS - 14), " %d-%d/%d ", panelScroll + 1, std::min(total, panelScroll + bodyRows), total);
+          attroff(A_DIM);
+        }
+      } else {
+        attron(A_DIM);
+        mvprintw(LINES - 2, std::max(0, COLS - 40), " Enter: full analysis (terminal too narrow) ");
+        attroff(A_DIM);
+      }
+    } else if (!c && bodyRows > 0) {
+      attron(A_DIM);
+      mvprintw(bodyTop, 1, count ? "(no packet selected)" : session.eof() ? "No packets." : "Waiting for packets...  (if nothing arrives: is the interface right, and is there traffic?)");
+      attroff(A_DIM);
+    }
+
+    // hint / status row
+    mvhline(LINES - 1, 0, ' ', COLS);
+    if (!status.empty() && SteadyClock::now() < statusUntil) {
+      attron(A_BOLD | COLOR_PAIR(kWarn));
+      mvprintw(LINES - 1, 1, "%.*s", COLS - 2, status.c_str());
+      attroff(A_BOLD | COLOR_PAIR(kWarn));
+    } else {
+      attron(A_DIM);
+      mvprintw(LINES - 1, 0, " F10:menu  ?:help  /:filter  f:find  Tab:flows  s:stats  c:creds  t:stream  Enter:detail  m:mark  w:save  q:quit");
+      attroff(A_DIM);
+    }
+  }
+
+  // ---------------------------------------------------------------- pagers
+  std::vector<StyledLine> detailLines(const Captured& c, int width) const {
+    std::vector<StyledLine> v;
+    v.push_back({"Packet #" + std::to_string(c.no) + "    " + std::to_string(c.raw.data.size()) + " of " + std::to_string(c.raw.wireLen) + " bytes captured" +
+                     (c.flowId ? "    flow #" + std::to_string(c.flowId) : ""), A_BOLD, 0});
+    v.push_back({fmtClock(c.raw.ts), A_DIM, 0});
+    v.push_back({"", 0, 0});
+    for (auto& e : c.expert) v.push_back({"! " + e, COLOR_PAIR(kBad) | A_BOLD, 0});
+    for (auto& l : c.info.detail) v.push_back({l, A_NORMAL, 0});
+    v.push_back({"", 0, 0});
+    for (auto& l : analysisLines(c, width - 2)) v.push_back(l);
+    v.push_back({"", 0, 0});
+    v.push_back({"HEX DUMP", A_BOLD | A_UNDERLINE, 0});
+    for (auto& l : hexdump(c.raw.data.data(), c.raw.data.size())) v.push_back({l, A_NORMAL, 0});
+    return v;
+  }
+
+  void showDetail() {
+    const Captured* c = selected();
+    if (!c) return;
+    runPager("Packet #" + std::to_string(c->no), [&](int w) { return detailLines(*c, w); }, false,
+             "j/k scroll   PgUp/PgDn   g/G top/bottom   Backspace, q or Enter: back");
+  }
+
+  void showStream(std::uint32_t flowId) {
+    const Flow* f = store.flow(flowId);
+    if (!f) { setStatus("this packet is not part of a TCP flow"); return; }
+    if (f->ipProto != 6) { setStatus("stream follow works on TCP flows only"); return; }
+    Stream s = followStream(store, flowId);
+    if (s.chunks.empty()) { setStatus("no payload bytes in this flow (or the packets were evicted)"); return; }
+    auto build = [&](int) {
+      std::vector<StyledLine> v;
+      v.push_back({"TCP stream, flow #" + std::to_string(flowId) + ": " + s.client + " <-> " + s.server, A_BOLD, 0});
+      v.push_back({"client -> server: " + fmtBytes(s.bytes[0]) + "   server -> client: " + fmtBytes(s.bytes[1]) +
+                       (s.missingBytes ? "   " + fmtCount(s.missingBytes) + " bytes missing from capture" : ""), A_DIM, 0});
+      v.push_back({"[client] " + s.client, COLOR_PAIR(kWarn) | A_BOLD, 0});
+      v.push_back({"[server] " + s.server, COLOR_PAIR(kInfo) | A_BOLD, 0});
+      v.push_back({"", 0, 0});
+      for (auto& ch : s.chunks) {
+        int attr = ch.gap ? (COLOR_PAIR(kBad) | A_BOLD) : (ch.dir == 0 ? (COLOR_PAIR(kWarn) | A_BOLD) : (COLOR_PAIR(kInfo) | A_BOLD));
+        std::string line;
+        auto flush = [&] {
+          v.push_back({(ch.gap ? "" : (ch.dir == 0 ? "> " : "< ")) + line, attr, 0});
+          line.clear();
+        };
+        for (unsigned char b : ch.data) {
+          if (b == '\r') continue;
+          if (b == '\n') { flush(); continue; }
+          line += (b >= 32 && b < 127) || b == '\t' ? static_cast<char>(b) : '.';
+          if (static_cast<int>(line.size()) >= COLS - 6) flush();
+        }
+        if (!line.empty() || ch.data.empty()) flush();
+      }
+      return v;
+    };
+    runPager("Stream, flow #" + std::to_string(flowId), build, false, "yellow = client, cyan = server   j/k scroll   Backspace or q: back");
+  }
+
+  void showCreds() {
+    auto build = [&](int w) {
+      std::vector<StyledLine> v;
+      v.push_back({"Cleartext secrets seen on the wire (" + std::to_string(store.credentials().size()) + ")", A_BOLD, 0});
+      v.push_back({"Only inspect traffic you are authorized to capture. Enter jumps to the packet.", A_DIM, 0});
+      v.push_back({"", 0, 0});
+      if (store.credentials().empty()) v.push_back({"Nothing yet. (HTTP basic auth and forms, FTP, POP3, IMAP, SMTP AUTH, IRC PASS, MQTT are checked.)", A_NORMAL, 0});
+      for (auto& c : store.credentials()) {
+        std::string t = padL("#" + std::to_string(c.no), 8) + "  " + pad(c.kind, 32) + " " + c.detail + "   (" + c.src + " -> " + c.dst + ")";
+        v.push_back({t.substr(0, static_cast<std::size_t>(std::max(10, w))), COLOR_PAIR(kBad), c.no});
+      }
+      return v;
+    };
+    std::uint64_t no = runPager("Cleartext credentials", build, true, "j/k move   Enter: jump to packet   Backspace or q: back");
+    if (no) jumpToPacket(no);
+  }
+
+  void showHelp() {
+    auto build = [&](int) {
+      std::vector<StyledLine> v;
+      auto h = [&](const std::string& t) { v.push_back({"", 0, 0}); v.push_back({t, A_BOLD | A_UNDERLINE, 0}); };
+      auto l = [&](const std::string& t) { v.push_back({t, A_NORMAL, 0}); };
+      v.push_back({"Photon", A_BOLD, 0});
+      v.push_back({"A terminal packet sniffer", A_NORMAL, 0});
+      v.push_back({"", 0, 0});
+      v.push_back({"by Float64", COLOR_PAIR(kInfo) | A_BOLD, 0});
+      v.push_back({"C++17 / ncurses    capture: " + (session.describe().empty() ? std::string("none") : session.describe()), A_DIM, 0});
+      if (!session.note().empty()) v.push_back({session.note(), A_DIM, 0});
+      h("Moving around");
+      l("  F10 or click the bar   menus (arrows, Enter, Esc; or click an item)     click the filter bar: edit the filter     click \"Float64 Photon\": this help");
+      l("  j k / arrows / PgUp PgDn   move        g  first packet        G  last packet and follow new ones");
+      l("  space                      pause (packets keep buffering)       mouse: click, wheel, double-click for detail");
+      l("  Tab                        flows view   s  statistics   c  cleartext credentials   ?  this help   q  quit");
+      h("Finding things");
+      l("  /  display filter (live syntax check, Up/Down = history)    P  pick a preset filter from examples/filters.txt");
+      l("  f  find text in packets     n / N  next / previous match");
+      l("  m  mark packet     M  next marked packet     x  hide the selected packet's flow     X  show hidden flows");
+      h("Looking closer");
+      l("  Enter  full-screen detail (all layers, analysis, text, hex)       t  follow the TCP stream of this packet");
+      l("  h  show/hide hex dump       + / -  resize the list      [ ]  scroll the analysis panel");
+      l("  r  time column: clock / since start / since previous       d  host names: off / from DNS in capture / + reverse lookups");
+      l("  L  colour legend     T  theme (" + std::string(themeName(0)) + ", " + themeName(1) + ", " + themeName(2) + ")");
+      h("Saving");
+      l("  w  save the shown packets to a pcap file     W  save only marked packets      (open it again with  photon -r FILE)");
+      h("Filter language (case-insensitive)");
+      l("  protocols   tcp udp icmp icmpv6 arp ip ipv6 dns mdns http http2 tls quic ssh irc dhcp ntp smb mqtt ftp pop3 smtp imap telnet ssdp");
+      l("  addresses   host A  src host A  dst host A (IPs or learned names)    net 10.0.0.0/8    mac aa:bb:..");
+      l("  ports       port 443    src port 80    dst port 8000-8100       sport / dport are shorthands");
+      l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    expert [\"text\"]    contains \"text\"    name example.com");
+      l("  combine     and  or  not  ( )   also && || !          examples:  tcp and port 443     not (arp or mdns)     http and contains \"password\"");
+      h("Colours");
+      for (int k = 0; k < static_cast<int>(Cat::Count); ++k) v.push_back({std::string("  ") + catLabel(static_cast<Cat>(k)), catAttr(static_cast<Cat>(k)), 0});
+      l("  ('*' in the first column = marked, '!' = a TCP problem was detected on this packet)");
+      return v;
+    };
+    runPager("Help", build, false, "j/k scroll   Backspace or q: back");
+  }
+
+  // ----------------------------------------------------------------- stats
+  void showStats() {
+    timeout(100);
+    for (;;) {
+      pump();
+      erase();
+      drawTitleBar("Statistics");
+      const auto& st = store.stats();
+      int y = 2;
+      auto line = [&](const std::string& t, int attr = A_NORMAL) { if (y < LINES - 1) { attron(attr); mvprintw(y, 2, "%.*s", COLS - 3, t.c_str()); attroff(attr); } ++y; };
+      double span = st.packets > 1 ? secsBetween(store.firstTime(), st.last) : 0;
+      line("Capture: " + fmtCount(st.packets) + " packets, " + fmtBytes(st.bytes) + (span > 0 ? " over " + fmtDuration(span) + "  (" + fmtBytes(static_cast<std::uint64_t>(static_cast<double>(st.bytes) / span)) + "/s)" : ""), A_BOLD);
+      if (session.drops() || session.rejectedByFilter())
+        line("Dropped by kernel: " + fmtCount(session.drops()) + "   rejected by capture filter: " + fmtCount(session.rejectedByFilter()), session.drops() ? COLOR_PAIR(kBad) | A_BOLD : A_DIM);
+      ++y;
+
+      // packets per second sparkline (last 60 s)
+      auto pps = store.packetsPerSecond(std::min(60, std::max(10, COLS - 30)));
+      unsigned mx = 1;
+      for (unsigned v : pps) mx = std::max(mx, v);
+      static const char ramp[] = " .:-=+*#%@";
+      std::string spark;
+      for (unsigned v : pps) spark += ramp[v == 0 ? 0 : 1 + static_cast<std::size_t>(v) * 8 / mx];
+      line("Packets per second, last " + std::to_string(pps.size()) + " s (peak " + std::to_string(mx) + "):", A_BOLD);
+      line("[" + spark + "]", COLOR_PAIR(kGood));
+      ++y;
+
+      // by protocol
+      line("By protocol", A_BOLD | A_UNDERLINE);
+      std::vector<std::pair<std::string, Counter>> protos(st.byProto.begin(), st.byProto.end());
+      std::sort(protos.begin(), protos.end(), [](auto& a, auto& b) { return a.second.bytes > b.second.bytes; });
+      const int barW = std::max(10, COLS - 52);
+      for (std::size_t i = 0; i < protos.size() && i < 12; ++i) {
+        double frac = st.bytes ? static_cast<double>(protos[i].second.bytes) / static_cast<double>(st.bytes) : 0;
+        std::string bar(static_cast<std::size_t>(frac * barW + 0.5), '#');
+        char b[160];
+        std::snprintf(b, sizeof b, "%-8s %9s pkts %10s %5.1f%%  %s", protos[i].first.c_str(), fmtCount(protos[i].second.packets).c_str(),
+                      fmtBytes(protos[i].second.bytes).c_str(), frac * 100, bar.c_str());
+        PacketInfo fake;
+        fake.proto = protos[i].first;
+        line(b, rowAttr(fake));
+      }
+      ++y;
+
+      // top hosts / services side by side if wide, else stacked
+      auto hosts = store.top(st.hosts, 8), svc = store.top(st.services, 8);
+      line("Top hosts (bytes, both directions)", A_BOLD | A_UNDERLINE);
+      for (auto& h : hosts) {
+        std::string n = store.learnedFrom(h.first);
+        line(pad(h.first, 40) + padL(fmtCount(h.second.packets), 9) + " pkts " + padL(fmtBytes(h.second.bytes), 10) + (n.empty() ? "" : "   " + n));
+      }
+      ++y;
+      line("Top services (by port)", A_BOLD | A_UNDERLINE);
+      for (auto& s : svc) line(pad(s.first, 12) + padL(fmtCount(s.second.packets), 9) + " pkts " + padL(fmtBytes(s.second.bytes), 10));
+      attron(A_DIM);
+      mvprintw(LINES - 1, 0, " any key: back");
+      attroff(A_DIM);
+      refresh();
+      int ch = getch();
+      if (ch != ERR && ch != KEY_RESIZE && ch != KEY_MOUSE) return;
+    }
+  }
+
+  // ----------------------------------------------------------------- flows
+  std::string flowEndpoint(const std::string& ip, unsigned port) const {
+    std::string n = nameOf(ip);
+    std::string s = n.empty() ? ip : n;
+    if (s.find(':') != std::string::npos) s = "[" + s + "]";
+    return port ? s + ":" + std::to_string(port) : s;
+  }
+
+  void showFlows() {
+    int fsel = 0, ftop = 0;
+    timeout(100);
+    for (;;) {
+      pump();
+      std::vector<const Flow*> order;
+      for (auto& f : store.flows()) order.push_back(&f);
+      auto key = [&](const Flow* f) -> double {
+        switch (flowSort) {
+          case 1: return static_cast<double>(std::chrono::duration_cast<std::chrono::microseconds>(f->last.time_since_epoch()).count());
+          case 2: return static_cast<double>(f->totalBytes());
+          case 3: return static_cast<double>(f->totalPackets());
+          case 4: return f->expertCount;
+          default: return -static_cast<double>(f->id);
+        }
+      };
+      std::stable_sort(order.begin(), order.end(), [&](const Flow* a, const Flow* b) { return key(a) > key(b); });
+      const int n = static_cast<int>(order.size()), h = LINES - 4;
+      fsel = std::clamp(fsel, 0, std::max(0, n - 1));
+      if (fsel < ftop) ftop = fsel;
+      if (fsel >= ftop + h) ftop = fsel - h + 1;
+
+      erase();
+      drawTitleBar("Flows");
+      static const char* sorts[] = {"creation order", "last activity", "bytes", "packets", "problems"};
+      attron(A_BOLD);
+      mvprintw(1, 1, "%d flows, sorted by %s (o to change)", n, sorts[flowSort]);
+      attroff(A_BOLD);
+      const int ew = std::max(14, (COLS - 76) / 2);
+      attron(A_BOLD | A_UNDERLINE);
+      mvhline(2, 0, ' ', COLS);
+      mvprintw(2, 0, "%s", (padL("ID", 5) + " " + pad("Proto", 5) + " " + pad("Endpoint A (initiator)", ew) + " " + pad("Endpoint B", ew) + " " + padL("Pkts", 7) + " " +
+                           padL("Bytes", 9) + " " + padL("Dur", 8) + " State").c_str());
+      attroff(A_BOLD | A_UNDERLINE);
+      for (int r = 0; r < h && ftop + r < n; ++r) {
+        const Flow& f = *order[static_cast<std::size_t>(ftop + r)];
+        const char* pn = f.ipProto == 6 ? "TCP" : f.ipProto == 17 ? "UDP" : f.ipProto == 1 ? "ICMP" : f.ipProto == 58 ? "ICMP6" : "IP";
+        std::string state = f.state == "SYN sent" ? "SYN sent, no reply" : f.state;
+        if (f.expertCount) state += "  ! " + std::to_string(f.expertCount) + " problem(s)";
+        std::string t = padL(std::to_string(f.id), 5) + " " + pad(pn, 5) + " " + pad(flowEndpoint(f.a, f.pa), ew) + " " + pad(flowEndpoint(f.b, f.pb), ew) + " " +
+                        padL(fmtCount(f.totalPackets()), 7) + " " + padL(fmtBytes(f.totalBytes()), 9) + " " + padL(fmtDuration(secsBetween(f.first, f.last)), 8) + " " + state;
+        PacketInfo fake;
+        fake.proto = pn;
+        if (f.ipProto == 6) fake.proto = "TCP";
+        int attr = rowAttr(fake);
+        if (f.state == "Reset") attr = catAttr(Cat::Rst);
+        if (f.state == "SYN sent" || f.expertCount) attr = COLOR_PAIR(kWarn) | A_BOLD;
+        if (ftop + r == fsel) attr |= A_REVERSE;
+        attron(attr);
+        mvhline(3 + r, 0, ' ', COLS);
+        mvprintw(3 + r, 0, "%.*s", COLS, t.c_str());
+        attroff(attr);
+      }
+      attron(A_DIM);
+      mvprintw(LINES - 1, 0, " j/k move   Enter: show its packets   t: follow stream   x: hide   o: sort   Tab, Backspace or q: back");
+      attroff(A_DIM);
+      if (!status.empty() && SteadyClock::now() < statusUntil) { attron(A_BOLD | COLOR_PAIR(kWarn)); mvhline(LINES - 1, 0, ' ', COLS); mvprintw(LINES - 1, 1, "%.*s", COLS - 2, status.c_str()); attroff(A_BOLD | COLOR_PAIR(kWarn)); }
+      refresh();
+
+      int ch = getch();
+      MEVENT me;
+      switch (ch) {
+        case 'q': case 27: case '\t': case KEY_BACKSPACE: case 127: case 8: return;
+        case KEY_DOWN: case 'j': ++fsel; break;
+        case KEY_UP: case 'k': --fsel; break;
+        case KEY_NPAGE: fsel += h - 1; break;
+        case KEY_PPAGE: fsel -= h - 1; break;
+        case 'g': case KEY_HOME: fsel = 0; break;
+        case 'G': case KEY_END: fsel = n - 1; break;
+        case 'o': flowSort = (flowSort + 1) % 5; break;
+        case 'x': if (n) { store.hideFlow(order[static_cast<std::size_t>(fsel)]->id); setStatus("flow hidden from the packet list (X in packet view restores)"); } break;
+        case 't': if (n) { showStream(order[static_cast<std::size_t>(fsel)]->id); timeout(100); } break;
+        case '\n': case KEY_ENTER:
+          if (n) {
+            applyFilter("flow " + std::to_string(order[static_cast<std::size_t>(fsel)]->id));
+            follow = false;
+            return;
+          }
+          break;
+        case KEY_MOUSE:
+          if (getmouse(&me) == OK) {
+            if (me.bstate & BUTTON4_PRESSED) fsel -= 3;
+            else if (me.bstate & BUTTON5_PRESSED) fsel += 3;
+            else if (me.y >= 3 && me.y < 3 + h && ftop + me.y - 3 < n) fsel = ftop + me.y - 3;
+          }
+          break;
+        default: break;
+      }
+    }
+  }
+
+  // -------------------------------------------------------------- actions
+  void promptFilter() {
+    std::string text = store.filterText();
+    auto validate = [](const std::string& s) { std::string err; return Filter::compile(s, err) ? std::string() : err; };
+    if (readLine("Filter:", text, filterHist, validate)) applyFilter(text);
+  }
+
+  void promptFind(int dir) {
+    std::string text = lastFind;
+    if (!readLine("Find:", text, findHist)) return;
+    if (text.empty()) return;
+    lastFind = text;
+    findNext(dir);
+  }
+
+  void findNext(int dir) {
+    if (lastFind.empty()) { setStatus("press f to search first"); return; }
+    int idx = store.findText(lastFind, sel, dir);
+    if (idx < 0) setStatus("not found: " + lastFind);
+    else { jumpToIndex(idx); setStatus("match " + std::to_string(idx + 1) + " of " + std::to_string(store.visible().size()), 2); }
+  }
+
+  void pickPreset() {
+    if (presets.empty()) {
+      setStatus("no presets file found; use --presets FILE (see examples/filters.txt)", 6);
+      return;
+    }
+    std::vector<std::string> items;
+    std::size_t w = 0;
+    for (auto& p : presets) w = std::max(w, p.name.size());
+    for (auto& p : presets) items.push_back(pad(p.name, static_cast<int>(w)) + "  " + p.expr);
+    int i = pickList("Preset filters (" + presetsFrom + ")", items, 0);
+    if (i >= 0) applyFilter(presets[static_cast<std::size_t>(i)].expr);
+  }
+
+  void savePackets(bool markedOnly) {
+    std::string name = defaultSaveName();
+    if (!readLine(markedOnly ? "Save marked packets to:" : "Save shown packets to:", name, saveHist) || name.empty()) return;
+    PcapWriter w;
+    std::string err;
+    if (!w.open(name, err)) { setStatus(err, 6); return; }
+    std::size_t n = 0;
+    for (std::uint64_t no : store.visible()) {
+      const Captured* c = store.find(no);
+      if (!c || (markedOnly && !c->marked)) continue;
+      w.write(c->raw);
+      ++n;
+    }
+    setStatus("saved " + std::to_string(n) + " packets to " + name + (n ? "" : "  (nothing matched!)"), 6);
+  }
+
+  void nextMarked() {
+    const auto& vis = store.visible();
+    const int count = static_cast<int>(vis.size());
+    for (int step = 1; step <= count; ++step) {
+      int idx = (sel + step) % count;
+      const Captured* c = store.find(vis[static_cast<std::size_t>(idx)]);
+      if (c && c->marked) { jumpToIndex(idx); return; }
+    }
+    setStatus("no marked packets (press m to mark)");
+  }
+
+  bool handleKey(int ch) {
+    MEVENT me;
+    const int count = static_cast<int>(store.visible().size());
+    switch (ch) {
+      case 'q': wantQuit = true; break;
+      case KEY_F(10): runMenu(0); break;
+      case KEY_DOWN: case 'j': moveSel(1); break;
+      case KEY_UP: case 'k': moveSel(-1); break;
+      case KEY_NPAGE: moveSel(listH - 1); break;
+      case KEY_PPAGE: moveSel(-(listH - 1)); break;
+      case KEY_HOME: case 'g': jumpToIndex(0); break;
+      case KEY_END: case 'G': if (count) { jumpToIndex(count - 1); follow = true; } break;
+      case ' ': paused = !paused; setStatus(paused ? "paused: capture continues, new packets wait in a buffer" : "resumed", 2); break;
+      case '/': promptFilter(); break;
+      case 'f': promptFind(1); break;
+      case 'n': findNext(1); break;
+      case 'N': findNext(-1); break;
+      case 'P': pickPreset(); break;
+      case '\t': showFlows(); timeout(100); break;
+      case 's': showStats(); timeout(100); break;
+      case 'c': showCreds(); timeout(100); break;
+      case 't': if (const Captured* c = selected()) showStream(c->flowId); timeout(100); break;
+      case '?': showHelp(); timeout(100); break;
+      case '\n': case KEY_ENTER: showDetail(); timeout(100); break;
+      case 'm': if (selNo) { store.toggleMark(selNo); syncSelection(); } break;
+      case 'M': nextMarked(); break;
+      case 'x': if (const Captured* c = selected()) { if (c->flowId) { store.hideFlow(c->flowId); syncSelection(); setStatus("flow #" + std::to_string(c->flowId) + " hidden (X restores)"); } else setStatus("this packet has no flow"); } break;
+      case 'X': store.unhideAll(); syncSelection(); setStatus("all flows visible again", 2); break;
+      case 'h': showHex = !showHex; break;
+      case 'L': showLegend = !showLegend; break;
+      case 'r': timeMode = (timeMode + 1) % 3; setStatus(timeMode == 0 ? "time: wall clock" : timeMode == 1 ? "time: seconds since the first packet" : "time: seconds since the previous shown packet", 2); break;
+      case 'd':
+        nameMode = (nameMode + 1) % 3;
+        resolver.setEnabled(nameMode == 2);
+        setStatus(std::string("host names: ") + nameModeLabel() + (nameMode == 2 ? "  (sends DNS queries from this machine!)" : ""), nameMode == 2 ? 6 : 3);
+        break;
+      case 'T': theme = (theme + 1) % themeCount(); applyTheme(theme); setStatus(std::string("theme: ") + themeName(theme), 2); break;
+      case 'w': savePackets(false); break;
+      case 'W': savePackets(true); break;
+      case '+': case '=': splitAdj = std::min(splitAdj + 2, 40); break;
+      case '-': case '_': splitAdj = std::max(splitAdj - 2, -40); break;
+      case ']': panelScroll += 3; break;
+      case '[': panelScroll = std::max(0, panelScroll - 3); break;
+      case 12: clearok(stdscr, TRUE); break;  // Ctrl-L
+      case KEY_MOUSE:
+        if (getmouse(&me) == OK) {
+          if (me.bstate & BUTTON4_PRESSED) moveSel(-3);
+          else if (me.bstate & BUTTON5_PRESSED) moveSel(3);
+          else if (me.y == 0) { showHelp(); timeout(100); }
+          else if (me.y == 1) { int m = menuAt(me.x, me.y); if (m >= 0) runMenu(m); }
+          else if (me.y == 2) promptFilter();
+          else if (me.y >= listY && me.y < listY + listH) {
+            int idx = top + me.y - listY;
+            if (idx < count) {
+              jumpToIndex(idx);
+              if (me.bstate & BUTTON1_DOUBLE_CLICKED) { showDetail(); timeout(100); }
+            }
+          }
+        }
+        break;
+      default: break;
+    }
+    return wantQuit;
+  }
+
+  // ------------------------------------------------------- interface picker
+  bool chooseInterface(std::string& out) {
+    auto ifs = listInterfaces();
+    if (ifs.size() <= 1) return true;
+    std::map<std::string, std::pair<std::uint64_t, SteadyClock::time_point>> prev;
+    auto render = [&](std::vector<std::string>& items) {
+      auto now = SteadyClock::now();
+      auto cur = listInterfaces();
+      items.clear();
+      for (auto& i : cur) {
+        std::string rate;
+        if (i.rxPackets != ~0ull) {
+          auto it = prev.find(i.name);
+          if (it != prev.end()) {
+            double dt = std::chrono::duration<double>(now - it->second.second).count();
+            if (dt > 0.2) rate = "  +" + fmtCount(static_cast<std::uint64_t>(static_cast<double>(i.rxPackets - std::min(i.rxPackets, it->second.first)) / dt)) + " pkt/s";
+          }
+          if (it == prev.end() || std::chrono::duration<double>(now - it->second.second).count() > 0.9) prev[i.name] = {i.rxPackets, now};
+        }
+        items.push_back(pad(i.name, 14) + pad(i.up ? "up" : "down", 6) + padL(i.rxPackets == ~0ull ? "?" : fmtCount(i.rxPackets), 14) + " rx packets" + rate + "   " + i.description);
+      }
+      return true;
+    };
+    std::vector<std::string> items;
+    render(items);
+    int initial = 0;
+    for (std::size_t k = 0; k < ifs.size(); ++k) if (ifs[k].up && ifs[k].name != "lo") { initial = static_cast<int>(k); break; }
+    int pick = pickList("Capture on which interface?", items, initial, render);
+    if (pick < 0) return false;
+    out = ifs[static_cast<std::size_t>(pick)].name;
+    return true;
+  }
+
+  // ------------------------------------------------------------------ main
+  int run() {
+    initscr();
+    cbreak();
+    noecho();
+    keypad(stdscr, TRUE);
+    curs_set(0);
+    timeout(100);
+    if (has_colors()) {
+      start_color();
+      use_default_colors();
+    }
+    applyTheme(theme);
+    if (opt.mouse) mousemask(BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED | BUTTON4_PRESSED | BUTTON5_PRESSED, nullptr);
+
+    SessionOptions so;
+    so.iface = opt.iface;
+    so.readFile = opt.readFile;
+    so.captureFilter = opt.captureFilter;
+    so.ringMb = opt.ringMb;
+    if (so.iface.empty() && so.readFile.empty()) {
+      if (!chooseInterface(so.iface)) { endwin(); return 0; }
+    }
+    std::string err;
+    if (!session.start(so, err)) {
+      endwin();
+      std::fprintf(stderr, "photon: %s\n", err.c_str());
+      return 1;
+    }
+    store.setReverseLookup([this](const std::string& ip) { return resolver.lookup(ip); });
+    buildMenus();
+    loadPresets();
+    if (!opt.displayFilter.empty() && !applyFilter(opt.displayFilter)) { /* message already shown */ }
+    if (!session.note().empty()) setStatus(session.note(), 8);
+
+    for (;;) {
+      pump();
+      drawPackets();
+      timeout(!paused && session.buffered() > 0 ? 0 : 100);  // backlog: don't sit waiting for a key
+      int ch = getch();
+      if (ch == ERR) continue;
+      if (handleKey(ch)) break;
+    }
+    endwin();
+    session.stop();
+    return 0;
+  }
+};
+
+}  // namespace
+
+int runApp(const AppOptions& opt) {
+  App app(opt);
+  return app.run();
+}
+
+}  // namespace photon

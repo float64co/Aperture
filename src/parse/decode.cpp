@@ -1,0 +1,160 @@
+#include "parse/decode.hpp"
+
+#include "parse/analyze.hpp"
+#include "parse/format.hpp"
+
+namespace photon {
+namespace {
+
+using namespace fmt;
+
+std::string tcpFlagNames(unsigned f) {
+  static const struct { unsigned bit; const char* name; } names[] = {
+      {0x02, "SYN"}, {0x10, "ACK"}, {0x01, "FIN"}, {0x04, "RST"}, {0x08, "PSH"}, {0x20, "URG"}};
+  std::string s;
+  for (auto& n : names)
+    if (f & n.bit) { if (!s.empty()) s += ','; s += n.name; }
+  return s.empty() ? "none" : s;
+}
+
+// d points at the L4 header, n bytes remain, off is d's offset within the frame.
+void decodeL4(unsigned ipProto, const u8* d, std::size_t n, std::size_t off, PacketInfo& p, bool v6) {
+  auto num = [](unsigned v) { return std::to_string(v); };
+  p.ipProto = static_cast<int>(ipProto);
+  switch (ipProto) {
+    case 6: {
+      p.proto = "TCP";
+      if (n < 20) { p.summary = "truncated TCP"; return; }
+      std::size_t hl = static_cast<std::size_t>(d[12] >> 4) * 4;
+      if (hl < 20 || hl > n) { p.summary = "bad TCP header length"; return; }
+      p.hasPorts = true;
+      p.sport = be16(d);
+      p.dport = be16(d + 2);
+      p.tcpFlags = d[13];
+      p.tcpSeq = be32(d + 4);
+      p.tcpAck = be32(d + 8);
+      p.tcpWin = be16(d + 14);
+      p.payloadOff = off + hl;
+      p.payloadLen = n - hl;
+      std::string fl = tcpFlagNames(d[13]);
+      p.detail.push_back("TCP: " + num(p.sport) + " -> " + num(p.dport) + "  flags [" + fl + "]");
+      p.detail.push_back("     seq " + std::to_string(be32(d + 4)) + "  ack " + std::to_string(be32(d + 8)) +
+                         "  win " + num(be16(d + 14)) + "  hdr " + std::to_string(hl) + "B");
+      p.summary = num(p.sport) + " -> " + num(p.dport) + " [" + fl + "]";
+      if (p.payloadLen) p.summary += " len " + std::to_string(p.payloadLen);
+      break;
+    }
+    case 17: {
+      p.proto = "UDP";
+      if (n < 8) { p.summary = "truncated UDP"; return; }
+      p.hasPorts = true;
+      p.sport = be16(d);
+      p.dport = be16(d + 2);
+      p.payloadOff = off + 8;
+      p.payloadLen = n - 8;
+      p.detail.push_back("UDP: " + num(p.sport) + " -> " + num(p.dport) + "  length " + num(be16(d + 4)));
+      p.summary = num(p.sport) + " -> " + num(p.dport) + " len " + std::to_string(p.payloadLen);
+      break;
+    }
+    case 1:
+    case 58: {
+      p.proto = v6 ? "ICMPv6" : "ICMP";
+      if (n < 2) { p.summary = "truncated ICMP"; return; }
+      p.icmpType = d[0];
+      std::size_t hl = n < 8 ? n : 8;
+      p.payloadOff = off + hl;
+      p.payloadLen = n - hl;
+      p.detail.push_back(p.proto + ": type " + num(d[0]) + " code " + num(d[1]));
+      p.summary = "type " + num(d[0]) + " code " + num(d[1]);
+      break;
+    }
+    default:
+      p.proto = "IP/" + std::to_string(ipProto);
+      p.summary = "protocol " + std::to_string(ipProto);
+      p.payloadOff = off;
+      p.payloadLen = n;
+  }
+}
+
+void decodeIPv4(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
+  if (n < 20) { p.proto = "IPv4"; p.summary = "truncated IPv4"; return; }
+  std::size_t ihl = (d[0] & 0x0f) * 4u;
+  if (ihl < 20 || ihl > n) { p.proto = "IPv4"; p.summary = "bad IPv4 header length"; return; }
+  std::size_t total = be16(d + 2);
+  if (total >= ihl && total < n) n = total;  // strip Ethernet padding
+  p.src = fmtV4(d + 12);
+  p.dst = fmtV4(d + 16);
+  p.ttl = d[8];
+  unsigned fragField = be16(d + 6);
+  std::string flags;
+  if (fragField & 0x4000) flags += "DF ";
+  if (fragField & 0x2000) flags += "MF ";
+  p.detail.push_back("IPv4: " + p.src + " -> " + p.dst + "  ttl " + std::to_string(d[8]) + "  proto " +
+                     std::to_string(d[9]) + "  total " + std::to_string(total));
+  p.detail.push_back("      id 0x" + hex(be16(d + 4), 4) + "  " + flags + "frag-off " +
+                     std::to_string(fragField & 0x1fff) + "  tos 0x" + hex(d[1], 2));
+  if ((fragField & 0x1fff) != 0) {
+    p.ipProto = d[9];
+    p.proto = "IPv4";
+    p.summary = "fragment, offset " + std::to_string((fragField & 0x1fff) * 8);
+    p.payloadOff = off + ihl;
+    p.payloadLen = n - ihl;
+    return;
+  }
+  decodeL4(d[9], d + ihl, n - ihl, off + ihl, p, false);
+}
+
+void decodeIPv6(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
+  if (n < 40) { p.proto = "IPv6"; p.summary = "truncated IPv6"; return; }
+  std::size_t pl = be16(d + 4);
+  if (pl > 0 && 40 + pl < n) n = 40 + pl;
+  p.v6 = true;
+  p.src = fmtV6(d + 8);
+  p.dst = fmtV6(d + 24);
+  p.ttl = d[7];
+  p.detail.push_back("IPv6: " + p.src + " -> " + p.dst + "  next " + std::to_string(d[6]) + "  hop " +
+                     std::to_string(d[7]));
+  decodeL4(d[6], d + 40, n - 40, off + 40, p, true);  // extension headers not walked yet
+}
+
+void decodeArp(const u8* d, std::size_t n, PacketInfo& p) {
+  p.proto = "ARP";
+  if (n < 28) { p.summary = "truncated ARP"; return; }
+  unsigned op = be16(d + 6);
+  p.src = fmtV4(d + 14);
+  p.dst = fmtV4(d + 24);
+  p.detail.push_back("ARP: op " + std::to_string(op) + "  sender " + fmtMac(d + 8) + " / " + p.src +
+                     "  target " + fmtMac(d + 18) + " / " + p.dst);
+  if (op == 1) p.summary = "Who has " + p.dst + "? Tell " + p.src;
+  else if (op == 2) p.summary = p.src + " is at " + fmtMac(d + 8);
+  else p.summary = "op " + std::to_string(op);
+}
+
+}  // namespace
+
+PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen) {
+  PacketInfo p;
+  if (n < 14) { p.proto = "?"; p.summary = "truncated frame"; return p; }
+  p.src = fmtMac(d + 6);
+  p.dst = fmtMac(d);
+  unsigned et = be16(d + 12);
+  std::size_t off = 14;
+  p.detail.push_back("Ethernet: " + p.src + " -> " + p.dst + "  type 0x" + hex(et, 4));
+  if (et == 0x8100 && n >= 18) {
+    p.detail.push_back("VLAN: id " + std::to_string(be16(d + 14) & 0x0fff));
+    et = be16(d + 16);
+    off = 18;
+  }
+  switch (et) {
+    case 0x0800: decodeIPv4(d + off, n - off, off, p); break;
+    case 0x86dd: decodeIPv6(d + off, n - off, off, p); break;
+    case 0x0806: decodeArp(d + off, n - off, p); break;
+    default:
+      p.proto = "ETH";
+      p.summary = "ethertype 0x" + hex(et, 4);
+  }
+  analyze(d, n, wireLen, p);
+  return p;
+}
+
+}  // namespace photon
