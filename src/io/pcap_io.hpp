@@ -1,6 +1,7 @@
 #pragma once
 // Reads classic pcap (both byte orders, micro/nanosecond) and pcapng; writes classic pcap.
 // Ethernet link type only.
+#include <cctype>
 #include <fstream>
 #include <string>
 #include <vector>
@@ -28,15 +29,53 @@ class PcapReader {
   std::string err_;
 };
 
+// pcapng writer: nanosecond timestamps and per-packet comments.
+class PcapngWriter {
+ public:
+  bool open(const std::string& path, std::string& err);
+  void write(const RawPacket& p);
+  void close();
+  std::uint64_t bytesWritten() const { return bytes_; }
+  ~PcapngWriter() { close(); }
+
+ private:
+  std::ofstream out_;
+  std::uint64_t bytes_ = 0;
+};
+
 class PcapWriter {
  public:
   bool open(const std::string& path, std::string& err);
   void write(const RawPacket& p);
   void close();
+  std::uint64_t bytesWritten() const { return bytes_; }
   ~PcapWriter() { close(); }
 
  private:
   std::ofstream out_;
+  std::uint64_t bytes_ = 0;
+};
+
+inline bool wantsPcapng(const std::string& path) {
+  auto dot = path.rfind('.');
+  if (dot == std::string::npos) return false;
+  std::string ext = path.substr(dot);
+  for (auto& c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  return ext == ".pcapng";
+}
+
+// Saves packets to a file whose format follows its extension (.pcapng keeps comments, anything else is classic pcap).
+class AnyWriter {
+ public:
+  bool open(const std::string& path, std::string& err);
+  void write(const RawPacket& p) { if (ng_) pcapng_.write(p); else pcap_.write(p); }
+  void close() { pcapng_.close(); pcap_.close(); }
+  std::uint64_t bytesWritten() const { return ng_ ? pcapng_.bytesWritten() : pcap_.bytesWritten(); }
+
+ private:
+  bool ng_ = false;
+  PcapngWriter pcapng_;
+  PcapWriter pcap_;
 };
 
 }  // namespace photon

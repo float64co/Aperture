@@ -72,6 +72,12 @@ Ephemeral source ports:         sport 32768-65535
 Web, minus two public resolvers: (tcp and port 443) and not (host 1.1.1.1 or host 8.8.8.8)
 Everything except DNS and TLS:  not (dns or tls)
 
+# ---- QUIC, server names and your own notes ------------------------------------------
+QUIC with a readable server name: quic and name .
+Any packet with a TLS/QUIC name:  name .
+Packets I commented on:           comment
+Comments mentioning DNS:          comment "dns"
+
 # ---- Marks and flows (press m to mark; Tab to see flow numbers) ---------------------
 Marked packets:                 marked
 Flow number 1:                  flow 1

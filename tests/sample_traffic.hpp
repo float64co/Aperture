@@ -45,7 +45,7 @@ inline std::vector<Frame> traffic() {
   add(0.430, pb::tcp4(me, web, 50001, 80, 0x18, c + 1, s + 1, get));
   std::uint32_t cNext = c + 1 + std::uint32_t(get.size());
   add(0.451, pb::tcp4(web, me, 80, 50001, 0x10, s + 1, cNext, {}, 65535, 56));
-  Bytes r1 = bytes("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: sample\r\nContent-Length: 90\r\n\r\n<html><body><h1>Quarterly report</h1>");
+  Bytes r1 = bytes("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nServer: sample\r\nContent-Length: 113\r\n\r\n<html><body><h1>Quarterly report</h1>");
   Bytes r2 = bytes("<p>Revenue is up. Contact finance@example.com for details.</p>");
   Bytes r3 = bytes("</body></html>");
   std::uint32_t p1 = s + 1, p2 = p1 + std::uint32_t(r1.size()), p3 = p2 + std::uint32_t(r2.size());
@@ -106,6 +106,42 @@ inline std::vector<Frame> traffic() {
   // A large transfer segment and a second TLS site
   add(5.500, pb::tcp4("93.184.216.34", me, 80, 50005, 0x18, 1, 1, Bytes(1400, 'A')));
   add(6.000, pb::tcp4(me, "151.101.1.69", 50010, 443, 0x18, 1, 1, pb::tlsClientHello("www.wikipedia.org")));
+  return v;
+}
+
+// Traffic that should raise security findings: scans, a flood, ARP spoofing, DNS tunneling, bad certificates, ...
+inline std::vector<Frame> suspicious() {
+  std::vector<Frame> v;
+  auto add = [&](double t, Bytes b) { v.push_back({t, std::move(b)}); };
+  const std::string victim = "192.168.1.10";
+
+  // Vertical port scan: 26 ports on one host in 0.5 s
+  for (unsigned i = 0; i < 26; ++i) add(0.1 + 0.02 * i, pb::tcp4("10.66.6.6", victim, 40000, 20 + i, 0x02, 7000 + i, 0));
+  // Horizontal sweep: port 22 on 30 hosts
+  for (unsigned i = 1; i <= 30; ++i) add(1.0 + 0.02 * i, pb::tcp4("10.66.6.7", "192.168.1." + std::to_string(i), 41000, 22, 0x02, 9000 + i, 0));
+  // SYN flood from many spoofed sources
+  for (unsigned i = 0; i < 150; ++i) add(2.0 + 0.004 * i, pb::tcp4("172.16." + std::to_string(i / 200) + "." + std::to_string(i % 200 + 1), victim, 30000 + i, 80, 0x02, i * 17, 0));
+  // ARP: the gateway answers from two different MACs
+  add(3.0, pb::arpFrom(2, "192.168.1.1", 2, victim));
+  add(3.5, pb::arpFrom(2, "192.168.1.1", 99, victim));
+  // DNS tunneling: long random-looking labels under one domain
+  for (unsigned i = 0; i < 10; ++i) {
+    std::string label;
+    for (unsigned k = 0; k < 48; ++k) label += "abcdefghijklmnopqrstuvwxyz0123456789"[(i * 131 + k * 17 + k * k * 7) % 36];
+    add(4.0 + 0.1 * i, pb::udp4(victim, "192.168.1.1", 45000 + i, 53, pb::dnsQuery(100 + i, label + ".t.evil-tunnel.net", 16)));
+  }
+  // TLS servers: expired, expiring soon, not yet valid + self-signed, legacy version with a broken cipher
+  const std::string srv = "203.0.113.5";
+  add(5.0, pb::tcp4(srv, victim, 443, 50100, 0x18, 100, 100, pb::tlsCertificate("Old CA", "240101000000", "251231235959", "old.example.com")));
+  add(5.1, pb::tcp4(srv, victim, 443, 50101, 0x18, 100, 100, pb::tlsCertificate("Some CA", "250101000000", "260115000000", "soon.example.com")));
+  add(5.2, pb::tcp4(srv, victim, 443, 50102, 0x18, 100, 100, pb::tlsCertificate("selfie.example.com", "270101000000", "280101000000", "selfie.example.com")));
+  add(5.3, pb::tcp4(srv, victim, 443, 50103, 0x18, 100, 100, pb::tlsServerHello(0x0301, 0x0005)));
+  // Two DHCP servers answering
+  add(6.0, pb::udp4("192.168.1.1", "255.255.255.255", 67, 68, pb::dhcpReply("192.168.1.1", "192.168.1.50", 2)));
+  add(6.1, pb::udp4("192.168.1.250", "255.255.255.255", 67, 68, pb::dhcpReply("192.168.1.250", "192.168.1.51", 2)));
+  // ICMP redirect and a cleartext login
+  add(7.0, pb::icmp4("192.168.1.99", victim, 5, 1, pb::bytes("redirect")));
+  add(7.1, pb::tcp4(victim, "10.1.1.6", 50200, 21, 0x18, 1, 1, pb::bytes("PASS hunter2\r\n")));
   return v;
 }
 

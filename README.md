@@ -1,6 +1,8 @@
 # Photon
 
-A terminal packet sniffer by Float64. C++17, ncurses. Linux first (tested in WSL2); Windows via Npcap is written but not yet built.
+**A fast terminal packet sniffer with a clickable ncurses UI.** Live Linux capture, pcap/pcapng files, kernel BPF filters, flows, TCP stream follow, and cleartext-credential spotting. By Float64.
+
+C++17. Runs on Linux (developed in WSL2) and Windows (Npcap + PDCurses).
 
 ```
 cmake -S . -B build && cmake --build build
@@ -21,7 +23,7 @@ build.bat            REM Release; or: build.bat Debug, build.bat clean
 
 Needs CMake, Visual Studio 2019+ (C++ workload) and Git. The script fetches vcpkg and PDCurses itself, and writes a
 self-contained `dist\photon.exe` plus `dist\examples`. Live capture needs [Npcap](https://npcap.com) and a console run as
-Administrator; `photon.exe -r FILE` needs neither. The Windows build has not been run yet (it was written on Linux).
+Administrator; `photon.exe -r FILE` needs neither. Windows-only gaps: reverse DNS lookups (`d`, second press) are not implemented there yet, and macOS has no capture backend.
 
 ## Command line
 
@@ -33,7 +35,12 @@ Administrator; `photon.exe -r FILE` needs neither. The Windows build has not bee
 | `-f EXPR` | initial display filter |
 | `--presets FILE` | preset display filters for the **P** key |
 | `-b MiB` | kernel buffer (default 64). Raise it if the status bar says DROPPED |
+| `-w FILE` | write the capture to disk while running (`.pcapng` keeps comments). With `-C MB` / `-G SECONDS` it rotates files, and `-W COUNT` keeps only the newest COUNT (a ring) |
+| `--keylog FILE` | TLS key log (`SSLKEYLOGFILE` format) used to decrypt HTTPS; defaults to `$SSLKEYLOGFILE` |
 | `-t`, `-N COUNT`, `-s SECONDS` | no UI: print one line per packet; stop after COUNT packets / SECONDS |
+| `--findings` | no UI: print the security findings when done |
+| `--export FILE` | no UI: write the (filtered) packets to FILE as `.csv`, `.json` or text |
+| `--objects DIR` | no UI: save the HTTP files that were downloaded into DIR (decrypts when `--keylog` is given) |
 | `--theme 0\|1\|2` | default / colorblind-safe / monochrome |
 | `--no-mouse` | let the terminal handle mouse selection |
 
@@ -52,6 +59,12 @@ Press `?` inside Photon for the full list. The essentials:
 | `Tab` | flows (conversations): state, bytes, problems; `Enter` filters to a flow, `t` follows its stream |
 | `t` | follow the TCP stream of the selected packet (client yellow, server cyan) |
 | `s` | statistics: protocols, top hosts and ports, packets per second |
+| `F` | security findings: scans, floods, ARP spoofing, DNS tunneling, bad certificates... `Enter` jumps to the packet |
+| `E` | HTTP objects: every file downloaded in the capture; save one or all into a directory |
+| `K` | load a TLS key log, then HTTPS and HTTP/2 are decrypted and shown inline |
+| `e` | export the shown packets as CSV / JSON / text |
+| `;` | add a comment to a packet (kept when you save as `.pcapng`, searchable with the `comment` filter) |
+| `R` | start / stop recording new packets to a file |
 | `c` | cleartext credentials seen on the wire |
 | `m` `M` | mark a packet / jump to the next marked one |
 | `x` `X` | hide the selected packet's flow / show hidden flows |
@@ -59,11 +72,38 @@ Press `?` inside Photon for the full list. The essentials:
 | `r` `d` `h` `L` `T` | time format, host names, hex dump, colour legend, theme |
 | `space` | pause (the capture keeps buffering) |
 
+## Decrypting HTTPS
+
+Photon reads TLS 1.2 and 1.3 (AES-128/256-GCM and ChaCha20-Poly1305) when it has the session keys. Browsers and `curl`
+write them to a file if you ask:
+
+```
+SSLKEYLOGFILE=$HOME/tls-keys.log firefox          # or chromium, or curl, or most apps built on NSS/OpenSSL/Go
+sudo photon -i eth0 --keylog $HOME/tls-keys.log   # or press K inside Photon
+```
+
+Decrypted flows show what was inside right in the Analysis panel (HTTP requests and responses, HTTP/2 headers
+decoded from HPACK, handshake messages, certificates), `t` follows the decrypted stream, `E` lists downloaded files
+(gzip and deflate are unpacked), and credentials found inside TLS are added to the `c` list. The key log is re-read as
+it grows. Not supported: CBC cipher suites, 0-RTT early data, and QUIC/HTTP/3 payloads (the QUIC *Initial* is
+readable by anyone, so the server name is shown, but the data after it needs keys Photon can't derive).
+
+## Security findings
+
+Passive heuristics over what was captured (press `F`, or `photon -r FILE --findings`). They are hints to check, not proof:
+
+port scans and host sweeps, SYN floods, ARP spoofing (one IP, two MACs), DNS tunneling, expired / expiring / not-yet-valid /
+self-signed certificates, legacy TLS versions and weak ciphers, several DHCP servers answering, ICMP redirects, and
+cleartext credentials. `examples/suspicious.pcap` triggers all of them.
+
 ## What it understands
 
 Ethernet (+VLAN), ARP, IPv4/IPv6, TCP, UDP, ICMP/ICMPv6, and in the payload: DNS/mDNS, HTTP, HTTP/2 (cleartext), TLS
 (SNI, ALPN, versions, ciphers, JA3, certificate names), QUIC, SSH, IRC (with IRCv3 tags), DHCP, NTP, SMB, MQTT, FTP, POP3,
 SMTP, IMAP, Telnet and SSDP. The Analysis panel explains each packet in plain language and lists the readable text in it.
+
+Also: QUIC (the Initial packet is decrypted, so the server name shows even for HTTP/3), and every HTTP/1.1 and HTTP/2 object
+across flows (`E`).
 
 Per flow it tracks TCP state and flags problems: retransmissions, duplicate ACKs, out-of-order or lost segments, zero
 windows, resets, unanswered SYNs and keep-alives.
@@ -74,12 +114,14 @@ windows, resets, unanswered SYNs and keep-alives.
 |---|---|
 | `src/parse` | packet decoding and protocol analysis (pure C++, no OS headers) |
 | `src/filter`, `src/bpf` | the filter language, and its compiler to classic BPF |
-| `src/core` | packet store: flows, TCP expert analysis, stats, names, credentials, stream reassembly |
-| `src/io` | pcap / pcapng reader and pcap writer |
+| `src/core` | packet store: flows, TCP expert analysis, stats, names, credentials, security findings, stream reassembly, TLS decryption, export |
+| `src/app` | application decoders: HTTP/1.x, HTTP/2 + HPACK, gzip/deflate, QUIC Initial |
+| `src/crypto` | SHA-2, HMAC/HKDF, AES-GCM, ChaCha20-Poly1305 (no dependencies; for decrypting captures, not protecting secrets) |
+| `src/io` | pcap / pcapng reader and writers, rotating recorder |
 | `src/capture` | `CaptureSource` interface, Linux `AF_PACKET` (TPACKET_V3 ring), Windows Npcap |
 | `src/session` | worker thread: capture, filter, decode, hand-off to the UI |
 | `src/ui`, `src/main.cpp` | ncurses UI and command line |
-| `tests`, `tools`, `fuzz` | unit tests, `mksample`, `bench`, libFuzzer harness |
+| `tests`, `tools`, `fuzz` | unit tests, real TLS/HTTP2 fixtures (`tests/fixtures`), `mksample`, `bench`, the Go test server, libFuzzer harness |
 
 Adding a platform means implementing `CaptureSource` (and `listInterfaces()`); nothing else changes.
 

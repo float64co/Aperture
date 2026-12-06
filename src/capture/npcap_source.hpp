@@ -5,8 +5,6 @@ namespace photon {
 
 // Windows capture through Npcap (https://npcap.com). wpcap.dll is loaded at runtime, so building
 // needs no Npcap SDK and the program still starts (with a clear message) if Npcap isn't installed.
-//
-// NOTE: written against the documented libpcap API but NOT yet compiled or run on Windows.
 class NpcapSource final : public CaptureSource {
  public:
   ~NpcapSource() override { close(); }

@@ -13,6 +13,7 @@ struct RawPacket {
   std::chrono::system_clock::time_point ts;
   std::vector<std::uint8_t> data;  // captured bytes, starting at the Ethernet header
   std::uint32_t wireLen = 0;       // original length on the wire
+  std::string comment;             // user annotation (stored in pcapng files)
 };
 
 struct InterfaceInfo {

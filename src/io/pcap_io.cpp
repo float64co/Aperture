@@ -61,6 +61,7 @@ bool PcapReader::nextClassic(RawPacket& out) {
   if (static_cast<std::uint32_t>(in_.gcount()) != incl) { err_ = "truncated record"; return false; }
   out.ts = toTime(sec, nano_ ? frac : std::uint64_t(frac) * 1000);
   out.wireLen = orig;
+  out.comment.clear();
   return true;
 }
 
@@ -116,6 +117,13 @@ bool PcapReader::nextNg(RawPacket& out) {
       out.ts = toTime(whole, static_cast<std::uint64_t>((secs - double(whole)) * 1e9));
       out.data.assign(body.begin() + 20, body.begin() + 20 + cap);
       out.wireLen = orig;
+      out.comment.clear();
+      for (std::size_t o = 20 + ((std::size_t(cap) + 3) & ~std::size_t(3)); o + 4 <= body.size();) {
+        unsigned code = u16(&body[o]), l = u16(&body[o + 2]);
+        if (code == 0 || o + 4 + l > body.size()) break;
+        if (code == 1) out.comment.assign(reinterpret_cast<const char*>(&body[o + 4]), l);  // opt_comment
+        o += 4 + ((std::size_t(l) + 3) & ~std::size_t(3));
+      }
       return true;
     } else if (type == 3 && body.size() >= 4) {  // Simple Packet Block (no timestamp)
       std::uint32_t orig = u32(body.data());
@@ -134,6 +142,7 @@ bool PcapWriter::open(const std::string& path, std::string& err) {
   auto le32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) out_.put(static_cast<char>((v >> (8 * i)) & 0xff)); };
   auto le16 = [&](std::uint16_t v) { out_.put(static_cast<char>(v & 0xff)); out_.put(static_cast<char>(v >> 8)); };
   le32(0xa1b2c3d4); le16(2); le16(4); le32(0); le32(0); le32(262144); le32(1);
+  bytes_ = 24;
   return true;
 }
 
@@ -146,8 +155,60 @@ void PcapWriter::write(const RawPacket& p) {
   le32(static_cast<std::uint32_t>(p.data.size()));
   le32(p.wireLen ? p.wireLen : static_cast<std::uint32_t>(p.data.size()));
   out_.write(reinterpret_cast<const char*>(p.data.data()), static_cast<std::streamsize>(p.data.size()));
+  bytes_ += 16 + p.data.size();
 }
 
 void PcapWriter::close() { if (out_.is_open()) out_.close(); }
+
+// ---- pcapng writer ---------------------------------------------------------------------
+
+namespace {
+void le32(std::ostream& o, std::uint32_t v) { for (int i = 0; i < 4; ++i) o.put(static_cast<char>((v >> (8 * i)) & 0xff)); }
+void le16(std::ostream& o, unsigned v) { o.put(static_cast<char>(v & 0xff)); o.put(static_cast<char>((v >> 8) & 0xff)); }
+std::size_t pad4(std::size_t n) { return (n + 3) & ~std::size_t(3); }
+}  // namespace
+
+bool PcapngWriter::open(const std::string& path, std::string& err) {
+  out_.open(path, std::ios::binary | std::ios::trunc);
+  if (!out_) { err = "cannot write " + path; return false; }
+  // Section header
+  le32(out_, 0x0a0d0d0a); le32(out_, 28); le32(out_, 0x1a2b3c4d); le16(out_, 1); le16(out_, 0);
+  le32(out_, 0xffffffff); le32(out_, 0xffffffff); le32(out_, 28);
+  // Interface description: Ethernet, nanosecond timestamps (if_tsresol = 9)
+  le32(out_, 1); le32(out_, 32); le16(out_, 1); le16(out_, 0); le32(out_, 0);
+  le16(out_, 9); le16(out_, 1); out_.put(9); out_.put(0); out_.put(0); out_.put(0);
+  le16(out_, 0); le16(out_, 0);
+  le32(out_, 32);
+  bytes_ = 28 + 32;
+  return true;
+}
+
+void PcapngWriter::write(const RawPacket& p) {
+  const std::size_t cap = p.data.size(), cl = p.comment.size();
+  const std::size_t opts = cl ? 4 + pad4(cl) + 4 : 0;
+  const std::uint32_t total = static_cast<std::uint32_t>(32 + pad4(cap) + opts);
+  auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(p.ts.time_since_epoch()).count();
+  std::uint64_t t = ns < 0 ? 0 : static_cast<std::uint64_t>(ns);
+  le32(out_, 6); le32(out_, total); le32(out_, 0);
+  le32(out_, static_cast<std::uint32_t>(t >> 32)); le32(out_, static_cast<std::uint32_t>(t & 0xffffffff));
+  le32(out_, static_cast<std::uint32_t>(cap)); le32(out_, p.wireLen ? p.wireLen : static_cast<std::uint32_t>(cap));
+  out_.write(reinterpret_cast<const char*>(p.data.data()), static_cast<std::streamsize>(cap));
+  for (std::size_t i = cap; i < pad4(cap); ++i) out_.put(0);
+  if (cl) {
+    le16(out_, 1); le16(out_, static_cast<unsigned>(cl));
+    out_.write(p.comment.data(), static_cast<std::streamsize>(cl));
+    for (std::size_t i = cl; i < pad4(cl); ++i) out_.put(0);
+    le16(out_, 0); le16(out_, 0);
+  }
+  le32(out_, total);
+  bytes_ += total;
+}
+
+void PcapngWriter::close() { if (out_.is_open()) out_.close(); }
+
+bool AnyWriter::open(const std::string& path, std::string& err) {
+  ng_ = wantsPcapng(path);
+  return ng_ ? pcapng_.open(path, err) : pcap_.open(path, err);
+}
 
 }  // namespace photon

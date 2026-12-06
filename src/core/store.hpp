@@ -11,7 +11,9 @@
 #include <unordered_map>
 #include <vector>
 
+#include "app/quic_initial.hpp"
 #include "capture/capture_source.hpp"
+#include "core/findings.hpp"
 #include "filter/filter.hpp"
 #include "parse/decode.hpp"
 
@@ -46,6 +48,8 @@ struct Flow {
   TimePoint first, last;
   std::string state;
   bool sawSyn = false, sawSynAck = false, established = false, reset = false;
+  bool tls = false;  // carries TLS records (candidate for decryption)
+  std::string sni;   // server name, from the TLS ClientHello or a decrypted QUIC Initial
   int expertCount = 0;
   std::vector<std::uint64_t> packets;  // capture numbers
   std::uint64_t totalPackets() const { return dir[0].packets + dir[1].packets; }
@@ -81,6 +85,7 @@ class Store {
   const std::deque<std::uint64_t>& visible() const { return visible_; }
   void toggleMark(std::uint64_t no);
   std::size_t markedCount() const;
+  void setComment(std::uint64_t no, const std::string& text);  // empty text removes the comment
   void hideFlow(std::uint32_t id);
   void unhideAll();
   std::size_t hiddenFlows() const { return hidden_.size(); }
@@ -108,8 +113,14 @@ class Store {
   std::string learnedFrom(const std::string& ip, std::uint64_t* no = nullptr) const;
   void setReverseLookup(std::function<std::string(const std::string&)> fn) { reverse_ = std::move(fn); }
 
+  // ---- security findings ------------------------------------------------
+  const std::vector<Finding>& findings() const { return findings_.list(); }
+  std::size_t findingCount(Severity atLeast) const { return findings_.count(atLeast); }
+
   // ---- credentials -----------------------------------------------------------
   const std::vector<Credential>& credentials() const { return creds_; }
+  // Adds a credential found after the fact (e.g. inside decrypted TLS). Returns false if it was already known.
+  bool addCredential(const Credential& c);
 
   // ---- search ----------------------------------------------------------------
   // Searches the visible list from `from` (exclusive) in direction dir (+1/-1), wrapping. Returns index or -1.
@@ -119,6 +130,7 @@ class Store {
 
  private:
   void trackFlow(Captured& c);
+  void trackQuic(Captured& c);
   void trackTcp(Flow& f, int d, Captured& c);
   bool passes(const Captured& c) const;
   void updateStats(const Captured& c);
@@ -147,6 +159,9 @@ class Store {
   std::unordered_map<std::string, Learned> names_;
   std::function<std::string(const std::string&)> reverse_;
   std::vector<Credential> creds_;
+  std::set<std::string> credKeys_;
+  QuicInitialTracker quic_;
+  FindingsEngine findings_;
 };
 
 }  // namespace photon

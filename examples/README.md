@@ -2,8 +2,12 @@
 
 * `filters.txt`: display filters, loaded by the **P** key (presets picker).
 * `capture-filters.txt`: capture filters for `photon -c`, written so they run inside the kernel.
-* `sample.pcap`: a scripted 44-packet capture that exercises most of Photon.
-  Regenerate it with `build/mksample examples/sample.pcap`.
+* `sample.pcap`: a scripted 44-packet capture that exercises most of Photon (DNS, TLS, HTTP with credentials,
+  packet loss, IRC, FTP, ICMP, NTP, QUIC, IPv6...).
+* `suspicious.pcap`: 226 packets that trigger every security finding: a port scan, a host sweep, a SYN flood, ARP
+  spoofing, DNS tunneling, expired / expiring / not-yet-valid / self-signed certificates, legacy TLS, a rogue DHCP
+  server, an ICMP redirect and a cleartext login. Try `photon -r examples/suspicious.pcap` and press `F`.
+  Both are regenerated with `build/mksample examples/sample.pcap examples/suspicious.pcap`.
 
 Try them without root:
 
@@ -11,6 +15,9 @@ Try them without root:
 photon -r examples/sample.pcap                              # browse in the UI
 photon -r examples/sample.pcap -f 'expert'                  # start with a filter applied
 photon -t -r examples/sample.pcap -f 'http and contains "password"'   # no UI, one line per packet
+photon -r examples/suspicious.pcap --findings               # no UI: print the security findings
+photon -r examples/sample.pcap -f dns --export dns.csv      # no UI: export the matching packets (.csv .json .txt)
+photon -r examples/sample.pcap --objects files/             # no UI: save downloaded HTTP files
 sudo photon -i eth0 -c 'tcp and port 443'                   # live, filtered in the kernel
 ```
 
@@ -44,6 +51,7 @@ Keywords are case-insensitive. Combine terms with `and`, `or`, `not` (also `&&`,
 | `flow 3` | packets of flow number 3 (see the flows view, **Tab**) |
 | `expert`, `expert "retransmission"` | packets where Photon spotted a TCP problem (optionally containing the text) |
 | `marked` | packets you marked with **m** |
+| `comment`, `comment "text"` | packets you annotated with **;** (optionally containing the text) |
 | `true` | everything |
 
 Problems the `expert` filter knows: `retransmission`, `duplicate ack`, `out-of-order`, `zero window`, `reset`, `syn retransmission`, `keep-alive`.

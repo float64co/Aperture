@@ -21,6 +21,10 @@ struct PacketInfo {
   std::vector<Credential> credentials;  // cleartext secrets spotted in the payload
 
   std::string sni;  // TLS server name, if seen
+  // Facts about a TLS handshake seen in this packet (used by the security findings).
+  std::string tlsNegotiated, tlsCipher;
+  std::string certSubject, certIssuer, certNotBefore, certNotAfter;  // times as YYYYMMDDhhmmss (UTC)
+  bool certSelfSigned = false;
 
   // Raw facts, handy for coloring/filtering.
   int ipProto = -1;  // -1 = not an IP packet

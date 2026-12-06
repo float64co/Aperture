@@ -81,6 +81,71 @@ inline Bytes arp(unsigned op, const std::string& sip, const std::string& tip) {
   return eth(0x0806, a);
 }
 
+// ARP whose sender MAC differs per `macId`, to model two machines claiming one IP.
+inline Bytes arpFrom(unsigned op, const std::string& sip, unsigned macId, const std::string& tip) {
+  Bytes a = {0, 1, 8, 0, 6, 4};
+  put16(a, op);
+  for (auto b : Bytes{2, 0, 0, 0, 0, std::uint8_t(macId)}) a.push_back(b);
+  for (auto b : ip4(sip)) a.push_back(b);
+  for (auto b : Bytes{0, 0, 0, 0, 0, 0}) a.push_back(b);
+  for (auto b : ip4(tip)) a.push_back(b);
+  return eth(0x0806, a);
+}
+
+inline Bytes dhcpReply(const std::string& serverIp, const std::string& yiaddr, unsigned msgType) {
+  Bytes d = {2, 1, 6, 0, 0x39, 0x03, 0xf3, 0x26, 0, 0, 0, 0, 0, 0, 0, 0};
+  for (auto b : ip4(yiaddr)) d.push_back(b);
+  for (int i = 0; i < 8; ++i) d.push_back(0);
+  d.insert(d.end(), 16, 0); d.insert(d.end(), 64, 0); d.insert(d.end(), 128, 0);
+  d.insert(d.end(), {0x63, 0x82, 0x53, 0x63, 53, 1, std::uint8_t(msgType), 54, 4});
+  for (auto b : ip4(serverIp)) d.push_back(b);
+  d.push_back(255);
+  return d;
+}
+
+// ServerHello (no extensions) with a chosen version and cipher, in its own TLS record.
+inline Bytes tlsServerHello(unsigned version, unsigned cipher) {
+  Bytes body;
+  put16(body, version);
+  body.insert(body.end(), 32, 0x22);
+  body.push_back(0);
+  put16(body, cipher);
+  body.push_back(0);
+  Bytes hs = {2, std::uint8_t(body.size() >> 16), std::uint8_t(body.size() >> 8), std::uint8_t(body.size())};
+  append(hs, body);
+  Bytes rec = {0x16, 3, 3};
+  put16(rec, unsigned(hs.size()));
+  append(rec, hs);
+  return rec;
+}
+
+// A Certificate handshake whose "certificate" has just the pieces Photon looks at: issuer CN, validity times, subject CN.
+// Times are UTCTime strings such as "251231235959".
+inline Bytes tlsCertificate(const std::string& issuerCN, const std::string& notBefore, const std::string& notAfter, const std::string& subjectCN) {
+  auto cn = [&](const std::string& n) {
+    Bytes v = {0x06, 0x03, 0x55, 0x04, 0x03, 0x0c, std::uint8_t(n.size())};
+    append(v, bytes(n));
+    return v;
+  };
+  auto tm = [&](const std::string& t) {
+    Bytes v = {0x17, 0x0d};
+    append(v, bytes(t + "Z"));
+    return v;
+  };
+  Bytes der = {0x30, 0x82, 0x01, 0x00};
+  append(der, cn(issuerCN)); append(der, tm(notBefore)); append(der, tm(notAfter)); append(der, cn(subjectCN));
+  Bytes certs = {std::uint8_t(der.size() >> 16), std::uint8_t(der.size() >> 8), std::uint8_t(der.size())};
+  append(certs, der);
+  Bytes body = {std::uint8_t(certs.size() >> 16), std::uint8_t(certs.size() >> 8), std::uint8_t(certs.size())};
+  append(body, certs);
+  Bytes hs = {11, std::uint8_t(body.size() >> 16), std::uint8_t(body.size() >> 8), std::uint8_t(body.size())};
+  append(hs, body);
+  Bytes rec = {0x16, 3, 3};
+  put16(rec, unsigned(hs.size()));
+  append(rec, hs);
+  return rec;
+}
+
 inline Bytes udp6(const Bytes& src16, const Bytes& dst16, unsigned sp, unsigned dp, const Bytes& payload) {
   Bytes u;
   put16(u, sp); put16(u, dp); put16(u, unsigned(8 + payload.size())); put16(u, 0);

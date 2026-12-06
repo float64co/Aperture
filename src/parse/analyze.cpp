@@ -531,6 +531,8 @@ void tlsServerHello(const u8* b, std::size_t n, PacketInfo& p) {
     }
   }
   p.notes.push_back("  server chose " + neg + ", cipher " + cipherName(cs));
+  p.tlsNegotiated = neg;
+  p.tlsCipher = cipherName(cs);
   p.summary = "ServerHello  " + neg + "  " + cipherName(cs);
 }
 
@@ -541,6 +543,23 @@ void tlsCertificate(const u8* b, std::size_t n, std::size_t fullLen, PacketInfo&
   std::size_t avail = std::min(clen, n - 6);
   std::vector<std::string> cns, sans;
   certNames(b + 6, avail, cns, sans);
+  {  // validity: the first two ASN.1 times in the certificate are notBefore and notAfter
+    std::vector<std::string> times;
+    for (std::size_t i = 0; i + 2 < avail && times.size() < 2; ++i) {
+      const u8* c = b + 6 + i;
+      std::size_t want = c[0] == 0x17 && c[1] == 13 ? 12 : c[0] == 0x18 && c[1] == 15 ? 14 : 0;
+      if (!want || i + 2 + want + 1 > avail || c[2 + want] != 'Z') continue;
+      std::string t(reinterpret_cast<const char*>(c + 2), want);
+      if (!std::all_of(t.begin(), t.end(), [](char ch) { return std::isdigit(static_cast<unsigned char>(ch)); })) continue;
+      if (want == 12) t = (std::atoi(t.substr(0, 2).c_str()) >= 50 ? "19" : "20") + t;
+      times.push_back(t);
+      i += 1 + want;
+    }
+    if (times.size() == 2) { p.certNotBefore = times[0]; p.certNotAfter = times[1]; }
+    if (cns.size() >= 2) { p.certIssuer = cns[0]; p.certSubject = cns[1]; }
+    else if (cns.size() == 1) p.certSubject = cns[0];
+    p.certSelfSigned = cns.size() >= 2 && cns[0] == cns[1];
+  }
   p.notes.push_back("  certificate chain " + num(chain) + " bytes; leaf " + num(clen) + " bytes" +
                     (fullLen > n ? " (continues in next segment)" : ""));
   if (cns.size() >= 2) {
@@ -558,12 +577,31 @@ void tlsCertificate(const u8* b, std::size_t n, std::size_t fullLen, PacketInfo&
   }
 }
 
+// Walks the handshake messages inside one (already decrypted, if need be) handshake record body.
+void tlsHandshakeMessages(const u8* b, std::size_t avail, PacketInfo& p, bool first) {
+  static const struct { unsigned t; const char* name; } hts[] = {
+      {1, "ClientHello"}, {2, "ServerHello"}, {4, "NewSessionTicket"}, {5, "EndOfEarlyData"}, {8, "EncryptedExtensions"},
+      {11, "Certificate"}, {12, "ServerKeyExchange"}, {13, "CertificateRequest"}, {14, "ServerHelloDone"},
+      {15, "CertificateVerify"}, {16, "ClientKeyExchange"}, {20, "Finished"}, {24, "KeyUpdate"}};
+  std::size_t hp = 0;
+  while (hp + 4 <= avail) {
+    unsigned ht = b[hp];
+    std::size_t hl = (std::size_t(b[hp + 1]) << 16) | (std::size_t(b[hp + 2]) << 8) | b[hp + 3];
+    const char* nm = nullptr;
+    for (auto& h : hts) if (h.t == ht) nm = h.name;
+    if (!nm) { p.notes.push_back("  handshake data (encrypted or unknown type)"); break; }
+    std::size_t have = std::min(hl, avail - hp - 4);
+    p.notes.push_back(std::string("  handshake: ") + nm);
+    if (ht == 1) { p.summary = "ClientHello"; tlsClientHello(b + hp + 4, have, p); }
+    else if (ht == 2) tlsServerHello(b + hp + 4, have, p);
+    else if (ht == 11) tlsCertificate(b + hp + 4, have, hl, p);
+    else if (first && hp == 0) p.summary = nm;
+    hp += 4 + hl;
+  }
+}
+
 void analyzeTls(const u8* d, std::size_t n, PacketInfo& p) {
   static const char* rec[] = {"ChangeCipherSpec", "Alert", "Handshake", "Application Data (encrypted)"};
-  static const struct { unsigned t; const char* name; } hts[] = {
-      {1, "ClientHello"}, {2, "ServerHello"}, {4, "NewSessionTicket"}, {8, "EncryptedExtensions"},
-      {11, "Certificate"}, {12, "ServerKeyExchange"}, {13, "CertificateRequest"}, {14, "ServerHelloDone"},
-      {15, "CertificateVerify"}, {16, "ClientKeyExchange"}, {20, "Finished"}};
   p.proto = "TLS";
   std::size_t pos = 0;
   for (int recs = 0; recs < 8 && pos + 5 <= n; ++recs) {
@@ -574,23 +612,7 @@ void analyzeTls(const u8* d, std::size_t n, PacketInfo& p) {
     p.notes.push_back("TLS record: " + std::string(rec[type - 20]) + "  " + tlsVersion(be16(d + pos + 1)) +
                       "  length " + num(rl));
     if (p.summary.empty() || recs == 0) p.summary = rec[type - 20];
-    if (type == 22) {
-      std::size_t hp = 0;
-      while (hp + 4 <= avail) {
-        unsigned ht = b[hp];
-        std::size_t hl = (std::size_t(b[hp + 1]) << 16) | (std::size_t(b[hp + 2]) << 8) | b[hp + 3];
-        const char* nm = nullptr;
-        for (auto& h : hts) if (h.t == ht) nm = h.name;
-        if (!nm) { p.notes.push_back("  handshake data (encrypted or unknown type)"); break; }
-        std::size_t have = std::min(hl, avail - hp - 4);
-        p.notes.push_back(std::string("  handshake: ") + nm);
-        if (ht == 1) { p.summary = "ClientHello"; tlsClientHello(b + hp + 4, have, p); }
-        else if (ht == 2) tlsServerHello(b + hp + 4, have, p);
-        else if (ht == 11) tlsCertificate(b + hp + 4, have, hl, p);
-        else if (recs == 0 && hp == 0) p.summary = nm;
-        hp += 4 + hl;
-      }
-    }
+    if (type == 22) tlsHandshakeMessages(b, avail, p, recs == 0);
     pos += 5 + rl;
   }
 }
@@ -746,10 +768,16 @@ void analyze(const u8* f, std::size_t n, std::size_t wireLen, PacketInfo& p) {
     if (!m.empty()) { p.notes.push_back("ICMP: " + m); p.summary = m; }
   }
 
-  // Payload analysis
   if (p.payloadLen == 0 || p.payloadOff + p.payloadLen > n) return;
-  const u8* pl = f + p.payloadOff;
-  std::size_t pn = p.payloadLen;
+  analyzePayload(f + p.payloadOff, p.payloadLen, p);
+}
+
+void analyzeTlsHandshake(const u8* body, std::size_t n, PacketInfo& p) { tlsHandshakeMessages(body, n, p, true); }
+
+void scanFormCredentials(const std::string& body, PacketInfo& p) { scanFormCreds(body, p); }
+
+void analyzePayload(const u8* pl, std::size_t pn, PacketInfo& p) {
+  if (pn == 0) return;
   std::size_t textOff = 0;
   bool wantStrings = true;
 

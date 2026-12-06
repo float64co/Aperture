@@ -5,6 +5,8 @@
 #include "core/store.hpp"
 #include "core/stream.hpp"
 #include "io/pcap_io.hpp"
+#include "io/recorder.hpp"
+#include <filesystem>
 #include "parse/decode.hpp"
 #include "sample_traffic.hpp"
 
@@ -175,6 +177,55 @@ int main() {
     assert(nr.next(q) && q.data == frame);
     assert(std::chrono::duration_cast<std::chrono::seconds>(q.ts.time_since_epoch()).count() == 1);  // 1,000,000 us
     assert(!nr.next(q));
+  }
+
+  // ---- pcapng writer keeps comments; recorder rotates and keeps a ring ----------------------
+  {
+    std::string ngp = std::string(PHOTON_TMP_DIR) + "/comments.pcapng";
+    {
+      AnyWriter w;
+      assert(w.open(ngp, err));
+      for (std::size_t i = 1; i <= 5; ++i) {
+        RawPacket r = st.find(i)->raw;
+        if (i == 3) r.comment = "suspicious ARP reply";
+        w.write(r);
+      }
+    }
+    PcapReader nr;
+    assert(nr.open(ngp, err));
+    RawPacket q;
+    std::size_t k = 0;
+    while (nr.next(q)) {
+      ++k;
+      assert(q.data == st.find(k)->raw.data);
+      assert(q.comment == (k == 3 ? "suspicious ARP reply" : ""));
+      assert(std::chrono::duration_cast<std::chrono::microseconds>(q.ts - st.find(k)->raw.ts).count() == 0);
+    }
+    assert(k == 5);
+
+    namespace fs = std::filesystem;
+    fs::path dir = fs::path(PHOTON_TMP_DIR) / "recorder-test";
+    fs::remove_all(dir);
+    fs::create_directories(dir);
+    RecorderOptions ro;
+    ro.path = (dir / "cap.pcap").string();
+    ro.maxBytes = 700;
+    ro.maxFiles = 3;
+    Recorder rec;
+    assert(rec.open(ro, err));
+    for (auto& c : st.packets()) assert(rec.write(c.raw));
+    rec.close();
+    std::size_t files = 0, pkts = 0;
+    for (auto& e : fs::directory_iterator(dir)) {
+      ++files;
+      PcapReader rr;
+      assert(rr.open(e.path().string(), err));
+      RawPacket t;
+      while (rr.next(t)) ++pkts;
+    }
+    assert(rec.filesWritten() > 3 && files == 3);   // many rotations, only the newest three survive
+    assert(pkts > 0 && pkts < st.packets().size());  // older packets were dropped with their files
+    fs::remove_all(dir);
   }
 
   // ---- eviction keeps indexes sane -----------------------------------------------------------

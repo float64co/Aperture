@@ -1,4 +1,4 @@
-// Windows backend (Npcap). See npcap_source.hpp: not yet built on a Windows machine.
+// Windows backend (Npcap). See npcap_source.hpp.
 #ifdef _WIN32
 #include "capture/npcap_source.hpp"
 

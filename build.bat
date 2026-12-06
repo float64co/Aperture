@@ -9,7 +9,6 @@ rem          the PDCurses terminal library).
 rem  Running it needs Npcap (https://npcap.com), installed once, and a console
 rem  started as Administrator for live capture.  Reading files (-r) needs neither.
 rem
-rem  NOTE: written on Linux and not yet run on a Windows machine.
 rem ============================================================================
 setlocal EnableExtensions
 cd /d "%~dp0"

@@ -1,8 +1,11 @@
 #pragma once
-// TCP stream reassembly ("follow stream").
+// Stream reassembly for TCP flows, and datagram listing for UDP flows ("follow stream").
+#include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "app/dirdata.hpp"
 #include "core/store.hpp"
 
 namespace photon {
@@ -19,9 +22,17 @@ struct Stream {
   std::uint64_t bytes[2] = {0, 0};
   std::uint64_t missingBytes = 0;
   std::string client, server;
+  bool udp = false;  // one chunk per datagram
 };
 
-// Rebuilds the byte streams of a TCP flow from the packets still in the store.
+// Rebuilds the byte streams of a TCP flow (or the datagrams of a UDP flow) from the packets still in the store.
 Stream followStream(const Store& store, std::uint32_t flowId);
+
+struct Reassembled {
+  DirData dir[2];  // [0] flow initiator -> other side, [1] the reverse
+  std::string client, server;
+};
+
+Reassembled reassemble(const Store& store, std::uint32_t flowId);
 
 }  // namespace photon

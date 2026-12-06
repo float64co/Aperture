@@ -13,6 +13,8 @@
 #include <map>
 
 #include "core/store.hpp"
+#include "core/export.hpp"
+#include "core/flow_analysis.hpp"
 #include "core/stream.hpp"
 #include "filter/filter.hpp"
 #include "io/pcap_io.hpp"
@@ -72,6 +74,9 @@ struct App {
   Store store;
   Session session;
   Resolver resolver;
+  mutable FlowAnalyzer analyzer;
+  std::vector<std::string> exportHist, commentHist, keylogHist, recHist, dirHist;
+  SteadyClock::time_point lastHousekeeping{};
 
   // list state
   int sel = 0, top = 0;
@@ -79,7 +84,7 @@ struct App {
   bool follow = true, paused = false;
   int timeMode = 0, nameMode = 1, theme = 0, panelScroll = 0;
   std::uint64_t panelNo = 0;
-  bool showHex = true, showLegend = false;
+  bool showHex = true, showLegend = true;
   int splitAdj = 0;
   int listY = 3, listH = 5;  // cached for mouse hit-testing
 
@@ -99,6 +104,11 @@ struct App {
 
   // Moves decoded packets into the store for at most ~30 ms, so the screen stays responsive under heavy load.
   void pump() {
+    const auto tick = SteadyClock::now();
+    if (tick - lastHousekeeping > std::chrono::seconds(1)) {  // decrypt TLS flows and harvest credentials found inside
+      lastHousekeeping = tick;
+      analyzer.pump(store);
+    }
     if (paused) return;
     const auto deadline = SteadyClock::now() + std::chrono::milliseconds(30);
     std::vector<DecodedPacket> batch;
@@ -222,17 +232,24 @@ struct App {
         {"File", {
             {"Save shown packets...", "w", key('w')},
             {"Save marked packets...", "W", key('W')},
+            {"Export as CSV / JSON / text...", "e", key('e')},
+            {"Save HTTP objects...", "E", key('E')},
             sep(),
             {"Quit", "q", [this] { wantQuit = true; }},
         }},
         {"Capture", {
             {"Pause / resume", "Space", key(' '), [this] { return paused; }},
             {"Follow newest packets", "G", key('G'), [this] { return follow; }},
+            sep(),
+            {"Record to file...", "R", key('R'), [this] { return session.recording().active; }},
+            {"Load TLS key log...", "K", key('K'), [this] { return analyzer.hasKeyLog(); }},
         }},
         {"View", {
             {"Flows (conversations)", "Tab", key('\t')},
             {"Statistics", "s", key('s')},
+            {"Security findings", "F", key('F')},
             {"Cleartext credentials", "c", key('c')},
+            {"HTTP objects", "E", key('E')},
             sep(),
             {"Hex dump", "h", key('h'), [this] { return showHex; }},
             {"Colour legend", "L", key('L'), [this] { return showLegend; }},
@@ -240,12 +257,13 @@ struct App {
             {"Host names", "d", key('d')},
             {"Colour theme", "T", key('T')},
             sep(),
-            {"Bigger packet list", "+", key('+')},
-            {"Smaller packet list", "-", key('-')},
+            {"Bigger packet list", "+ > S-Dn", key('+')},
+            {"Smaller packet list", "- < S-Up", key('-')},
         }},
         {"Packet", {
             {"Full detail", "Enter", key('\n')},
-            {"Follow TCP stream", "t", key('t')},
+            {"Follow stream", "t", key('t')},
+            {"Add / edit comment...", ";", key(';')},
             sep(),
             {"Mark / unmark", "m", key('m')},
             {"Next marked packet", "M", key('M')},
@@ -375,6 +393,7 @@ struct App {
     std::vector<StyledLine> out;
     out.push_back({"ANALYSIS", A_BOLD | A_UNDERLINE, 0});
     auto push = [&](const std::string& t, int attr) { for (auto& w : wrapText(t, pw)) out.push_back({w, attr, 0}); };
+    if (!c.raw.comment.empty()) push("Comment: " + c.raw.comment, COLOR_PAIR(kWarn) | A_BOLD);
     for (auto& n : c.info.notes) {
       bool bad = n.rfind("EXPERT:", 0) == 0 || n.rfind("!!", 0) == 0;
       push(n, bad ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
@@ -393,6 +412,21 @@ struct App {
     if (const Flow* f = store.flow(c.flowId)) {
       push("Flow #" + std::to_string(f->id) + ": " + f->state + ", " + fmtCount(f->totalPackets()) + " packets, " + fmtBytes(f->totalBytes()) +
                ", " + fmtDuration(secsBetween(f->first, f->last)) + (f->expertCount ? ", " + std::to_string(f->expertCount) + " problem(s)" : ""), A_NORMAL);
+    }
+    if (c.flowId) {
+      const FlowAnalysis& fa = analyzer.get(store, c.flowId);
+      if (fa.tls.tls) {
+        push("TLS decryption: " + (fa.tls.status.empty() ? std::string("no result") : fa.tls.status), fa.tls.decrypted ? (COLOR_PAIR(kGood) | A_BOLD) : A_DIM);
+      } else if (c.info.proto == "TLS" && !analyzer.hasKeyLog()) {
+        push("TLS is encrypted. Press K to load a key log (SSLKEYLOGFILE) and read it.", A_DIM);
+      }
+      auto tn = fa.tls.notes.find(c.no);
+      if (tn != fa.tls.notes.end()) for (auto& l : tn->second) push(l, COLOR_PAIR(kGood));
+      auto an = fa.app.notes.find(c.no);
+      if (an != fa.app.notes.end() && (fa.appFromTls || fa.app.protocol == "HTTP/2")) {
+        push(fa.appFromTls ? "Decoded from decrypted TLS data:" : "Decoded application data:", A_BOLD | A_UNDERLINE);
+        for (auto& l : an->second) push(l, l.rfind("!!", 0) == 0 ? (COLOR_PAIR(kBad) | A_BOLD) : COLOR_PAIR(kGood));
+      }
     }
     out.push_back({"", 0, 0});
     out.push_back({"TEXT IN PAYLOAD (" + std::to_string(c.info.strings.size()) + ")", A_BOLD | A_UNDERLINE, 0});
@@ -434,19 +468,36 @@ struct App {
       mvprintw(2, 1, "Filter:");
       attroff(A_BOLD);
       std::string f = store.filterText();
-      std::string right = fmtCount(static_cast<std::uint64_t>(count)) + " shown / " + fmtCount(store.totalSeen()) + " captured";
-      if (store.hiddenFlows()) right += "  " + std::to_string(store.hiddenFlows()) + " flow(s) hidden";
-      if (store.markedCount()) right += "  " + std::to_string(store.markedCount()) + " marked";
-      if (std::uint64_t d = session.drops()) right += "  " + fmtCount(d) + " DROPPED";
-      right += follow ? "  [FOLLOW]" : "";
-      right += paused ? "  [PAUSED +" + fmtCount(session.buffered()) + "]" : "";
-      right += session.eof() && session.buffered() == 0 ? "  [END OF FILE]" : "";
-      int rx = std::max(10, COLS - static_cast<int>(right.size()) - 1);
+      std::vector<std::pair<std::string, int>> parts;
+      parts.push_back({fmtCount(static_cast<std::uint64_t>(count)) + " shown / " + fmtCount(store.totalSeen()) + " captured", A_NORMAL});
+      if (store.hiddenFlows()) parts.push_back({"  " + std::to_string(store.hiddenFlows()) + " flow(s) hidden", A_NORMAL});
+      if (store.markedCount()) parts.push_back({"  " + std::to_string(store.markedCount()) + " marked", A_NORMAL});
+      if (std::size_t med = store.findingCount(Severity::Medium))
+        parts.push_back({"  " + std::to_string(med) + " finding" + (med == 1 ? "" : "s") + " (F)", COLOR_PAIR(store.findingCount(Severity::High) ? kBad : kWarn) | A_BOLD});
+      if (analyzer.hasKeyLog()) parts.push_back({"  TLS keys: " + std::to_string(analyzer.keyLog().sessions()), COLOR_PAIR(kGood)});
+      {
+        auto rec = session.recording();
+        if (rec.active) {
+          std::string base = rec.file.substr(rec.file.find_last_of("/\\") == std::string::npos ? 0 : rec.file.find_last_of("/\\") + 1);
+          parts.push_back({"  REC " + base + " " + fmtCount(rec.packets), COLOR_PAIR(kBad) | A_BOLD});
+        }
+      }
+      if (std::uint64_t d = session.drops()) parts.push_back({"  " + fmtCount(d) + " DROPPED", COLOR_PAIR(kBad) | A_BOLD});
+      if (follow) parts.push_back({"  [FOLLOW]", A_NORMAL});
+      if (paused) parts.push_back({"  [PAUSED +" + fmtCount(session.buffered()) + "]", A_NORMAL});
+      if (session.eof() && session.buffered() == 0) parts.push_back({"  [END OF FILE]", A_NORMAL});
+      int total = 0;
+      for (auto& pr : parts) total += static_cast<int>(pr.first.size());
+      int rx = std::max(10, COLS - total - 1);
       if (f.empty()) { attron(A_DIM); mvprintw(2, 9, "none  (press / to filter, P for presets)"); attroff(A_DIM); }
       else { attron(COLOR_PAIR(kInfo) | A_BOLD); mvprintw(2, 9, "%.*s", std::max(0, rx - 10), f.c_str()); attroff(COLOR_PAIR(kInfo) | A_BOLD); }
-      attron(session.drops() ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
-      mvprintw(2, rx, "%s", right.c_str());
-      attroff(session.drops() ? (COLOR_PAIR(kBad) | A_BOLD) : A_NORMAL);
+      int x = rx;
+      for (auto& pr : parts) {
+        attron(pr.second);
+        mvprintw(2, x, "%.*s", std::max(0, COLS - x), pr.first.c_str());
+        attroff(pr.second);
+        x += static_cast<int>(pr.first.size());
+      }
     }
 
     // layout
@@ -491,7 +542,7 @@ struct App {
       }
       std::string line = padL(std::to_string(c->no), 7) + " " + pad(ts, tw) + " " + pad(endpoint(c->info, true), addrW) + " " +
                          pad(endpoint(c->info, false), addrW) + " " + pad(c->info.proto, 7) + " " + padL(std::to_string(c->raw.wireLen), 5) + " " +
-                         c->info.summary;
+                         c->info.summary + (c->raw.comment.empty() ? "" : "   // " + c->raw.comment);
       attron(attr);
       mvhline(listY + row, 0, ' ', COLS);
       mvprintw(listY + row, 2, "%.*s", std::max(0, COLS - 2), line.c_str());
@@ -594,38 +645,77 @@ struct App {
              "j/k scroll   PgUp/PgDn   g/G top/bottom   Backspace, q or Enter: back");
   }
 
+  // Renders chunks of bytes as text lines: yellow for the client, cyan for the server.
+  static void appendChunkLines(std::vector<StyledLine>& v, const StreamChunk& ch, bool udp) {
+    int attr = ch.gap ? (COLOR_PAIR(kBad) | A_BOLD) : (ch.dir == 0 ? (COLOR_PAIR(kWarn) | A_BOLD) : (COLOR_PAIR(kInfo) | A_BOLD));
+    if (udp) v.push_back({(ch.dir == 0 ? "> " : "< ") + std::string("datagram, ") + std::to_string(ch.data.size()) + " bytes (packet #" + std::to_string(ch.firstPacket) + ")", static_cast<int>(attr | A_DIM), 0});
+    std::string line;
+    auto flush = [&] {
+      v.push_back({(ch.gap ? "" : (ch.dir == 0 ? "> " : "< ")) + line, attr, 0});
+      line.clear();
+    };
+    for (unsigned char b : ch.data) {
+      if (b == '\r') continue;
+      if (b == '\n') { flush(); continue; }
+      line += (b >= 32 && b < 127) || b == '\t' ? static_cast<char>(b) : '.';
+      if (static_cast<int>(line.size()) >= COLS - 6) flush();
+    }
+    if (!line.empty() || ch.data.empty()) flush();
+  }
+
   void showStream(std::uint32_t flowId) {
     const Flow* f = store.flow(flowId);
-    if (!f) { setStatus("this packet is not part of a TCP flow"); return; }
-    if (f->ipProto != 6) { setStatus("stream follow works on TCP flows only"); return; }
-    Stream s = followStream(store, flowId);
-    if (s.chunks.empty()) { setStatus("no payload bytes in this flow (or the packets were evicted)"); return; }
-    auto build = [&](int) {
-      std::vector<StyledLine> v;
-      v.push_back({"TCP stream, flow #" + std::to_string(flowId) + ": " + s.client + " <-> " + s.server, A_BOLD, 0});
-      v.push_back({"client -> server: " + fmtBytes(s.bytes[0]) + "   server -> client: " + fmtBytes(s.bytes[1]) +
-                       (s.missingBytes ? "   " + fmtCount(s.missingBytes) + " bytes missing from capture" : ""), A_DIM, 0});
-      v.push_back({"[client] " + s.client, COLOR_PAIR(kWarn) | A_BOLD, 0});
-      v.push_back({"[server] " + s.server, COLOR_PAIR(kInfo) | A_BOLD, 0});
-      v.push_back({"", 0, 0});
-      for (auto& ch : s.chunks) {
-        int attr = ch.gap ? (COLOR_PAIR(kBad) | A_BOLD) : (ch.dir == 0 ? (COLOR_PAIR(kWarn) | A_BOLD) : (COLOR_PAIR(kInfo) | A_BOLD));
-        std::string line;
-        auto flush = [&] {
-          v.push_back({(ch.gap ? "" : (ch.dir == 0 ? "> " : "< ")) + line, attr, 0});
-          line.clear();
-        };
-        for (unsigned char b : ch.data) {
-          if (b == '\r') continue;
-          if (b == '\n') { flush(); continue; }
-          line += (b >= 32 && b < 127) || b == '\t' ? static_cast<char>(b) : '.';
-          if (static_cast<int>(line.size()) >= COLS - 6) flush();
+    if (!f) { setStatus("this packet is not part of a flow"); return; }
+    if (f->ipProto != 6 && f->ipProto != 17) { setStatus("stream follow works on TCP and UDP flows"); return; }
+
+    std::vector<StyledLine> body;
+    std::string title = f->ipProto == 6 ? "TCP stream" : "UDP datagrams";
+    std::string summary, legend = "yellow = client, cyan = server";
+    FlowAnalysis fa;
+    if (f->ipProto == 6) fa = analyzer.get(store, flowId);
+
+    if (fa.tls.decrypted && fa.app.protocol == "HTTP/2") {  // frames are binary: show them decoded
+      title = "Decrypted HTTP/2 (" + fa.tls.version + ")";
+      for (auto& kv : fa.app.notes)
+        for (auto& l : kv.second)
+          body.push_back({l, static_cast<int>(l.rfind("!!", 0) == 0 ? (COLOR_PAIR(kBad) | A_BOLD) : l.rfind("HTTP/2 stream", 0) == 0 ? (COLOR_PAIR(kInfo) | A_BOLD) : A_NORMAL), 0});
+      summary = fa.tls.status;
+      legend = "headers and data decoded from HTTP/2 frames";
+    } else {
+      Stream s;
+      if (fa.tls.decrypted) {
+        title = "Decrypted " + fa.tls.version + " stream";
+        std::vector<const DecRecord*> recs;
+        for (auto& r : fa.tls.records) if (r.type == 23) recs.push_back(&r);
+        std::stable_sort(recs.begin(), recs.end(), [](const DecRecord* a, const DecRecord* b) { return a->packetNo < b->packetNo; });
+        for (const DecRecord* r : recs) {
+          s.bytes[r->role] += r->plain.size();
+          if (!s.chunks.empty() && s.chunks.back().dir == r->role) { s.chunks.back().data += r->plain; continue; }
+          StreamChunk ch;
+          ch.dir = r->role;
+          ch.firstPacket = r->packetNo;
+          ch.data = r->plain;
+          s.chunks.push_back(std::move(ch));
         }
-        if (!line.empty() || ch.data.empty()) flush();
+        s.client = f->a + ":" + std::to_string(f->pa);
+        s.server = f->b + ":" + std::to_string(f->pb);
+        summary = fa.tls.status;
+      } else {
+        s = followStream(store, flowId);
+        if (f->tls) setStatus(analyzer.hasKeyLog() ? "this TLS stream could not be decrypted: " + fa.tls.status : "this TLS stream is encrypted: press K to load a key log (SSLKEYLOGFILE)", 7);
       }
-      return v;
-    };
-    runPager("Stream, flow #" + std::to_string(flowId), build, false, "yellow = client, cyan = server   j/k scroll   Backspace or q: back");
+      if (s.chunks.empty()) { setStatus("no payload bytes in this flow (or the packets were evicted)"); return; }
+      body.push_back({title + ", flow #" + std::to_string(flowId) + ": " + s.client + " <-> " + s.server, A_BOLD, 0});
+      body.push_back({"client -> server: " + fmtBytes(s.bytes[0]) + "   server -> client: " + fmtBytes(s.bytes[1]) +
+                          (s.missingBytes ? "   " + fmtCount(s.missingBytes) + " bytes missing from capture" : ""), A_DIM, 0});
+      if (!summary.empty()) body.push_back({summary, COLOR_PAIR(kGood) | A_BOLD, 0});
+      body.push_back({"[client] " + s.client, COLOR_PAIR(kWarn) | A_BOLD, 0});
+      body.push_back({"[server] " + s.server, COLOR_PAIR(kInfo) | A_BOLD, 0});
+      body.push_back({"", 0, 0});
+      for (auto& ch : s.chunks) appendChunkLines(body, ch, s.udp);
+    }
+    if (body.empty()) { setStatus("nothing to show for this flow"); return; }
+    runPager(title + ", flow #" + std::to_string(flowId), [&](int) { return body; }, false, legend + "   j/k scroll   Backspace or q: back");
   }
 
   void showCreds() {
@@ -645,6 +735,71 @@ struct App {
     if (no) jumpToPacket(no);
   }
 
+  void showFindings() {
+    auto build = [&](int w) {
+      std::vector<StyledLine> v;
+      std::vector<const Finding*> order;
+      for (auto& f : store.findings()) order.push_back(&f);
+      std::stable_sort(order.begin(), order.end(), [](const Finding* a, const Finding* b) { return a->severity != b->severity ? a->severity > b->severity : a->id < b->id; });
+      v.push_back({"Security findings (" + std::to_string(order.size()) + "): " + std::to_string(store.findingCount(Severity::High)) + " high", A_BOLD, 0});
+      v.push_back({"Heuristics over the captured traffic: hints worth checking, not proof. Enter jumps to the packet.", A_DIM, 0});
+      v.push_back({"", 0, 0});
+      if (order.empty()) v.push_back({"Nothing suspicious so far. (Checked: port scans, SYN floods, ARP spoofing, DNS tunneling, certificates, legacy TLS, rogue DHCP, ICMP redirects, cleartext credentials.)", A_NORMAL, 0});
+      for (const Finding* f : order) {
+        int attr = f->severity == Severity::High ? (COLOR_PAIR(kBad) | A_BOLD) : f->severity == Severity::Medium ? (COLOR_PAIR(kWarn) | A_BOLD)
+                   : f->severity == Severity::Low ? COLOR_PAIR(kInfo) : A_DIM;
+        v.push_back({"[" + std::string(severityName(f->severity)) + "] " + f->kind + ": " + f->title + (f->count > 1 ? "  (x" + std::to_string(f->count) + ")" : "") + "   packet #" + std::to_string(f->packetNo),
+                     attr, f->packetNo ? f->packetNo : 1});
+        for (auto& l : wrapText(f->detail, std::max(20, w - 6))) v.push_back({"      " + l, A_DIM, 0});
+        v.push_back({"", 0, 0});
+      }
+      return v;
+    };
+    std::uint64_t no = runPager("Security findings", build, true, "j/k move   Enter: jump to the packet   Backspace or q: back");
+    if (no) jumpToPacket(no);
+  }
+
+  void showObjects() {
+    setStatus("decoding HTTP in every flow...", 1);
+    drawPackets();
+    std::vector<HttpObject> objs = analyzer.allObjects(store);
+    if (objs.empty()) {
+      bool encrypted = false;
+      for (auto& f : store.flows()) encrypted |= f.tls;
+      setStatus(encrypted && !analyzer.hasKeyLog() ? "no HTTP objects in the clear; the TLS flows are encrypted (press K to load a key log)" : "no HTTP objects found in this capture", 6);
+      return;
+    }
+    for (;;) {
+      auto build = [&](int w) {
+        std::vector<StyledLine> v;
+        std::uint64_t bytes = 0;
+        for (auto& o : objs) bytes += o.body.size();
+        v.push_back({"HTTP objects (" + std::to_string(objs.size()) + ", " + fmtBytes(bytes) + "): files that were downloaded in this capture", A_BOLD, 0});
+        v.push_back({"Enter saves the highlighted object, or all of them, into a directory.", A_DIM, 0});
+        v.push_back({"", 0, 0});
+        v.push_back({"  >>  Save ALL " + std::to_string(objs.size()) + " objects...", COLOR_PAIR(kGood) | A_BOLD, 1});
+        for (std::size_t k = 0; k < objs.size(); ++k) {
+          const HttpObject& o = objs[k];
+          std::string t = padL("#" + std::to_string(k + 1), 4) + " " + pad(o.status, 4) + " " + pad(o.method, 5) + " " + pad((o.host.empty() ? "" : o.host) + o.url, std::max(20, w - 62)) + " " +
+                          pad(o.contentType.substr(0, o.contentType.find(';')), 24) + " " + padL(fmtBytes(o.body.size()), 9) + (o.http2 ? "  h2" : "") + (o.note.empty() ? "" : "  [" + o.note + "]");
+          v.push_back({t.substr(0, static_cast<std::size_t>(std::max(10, w))), static_cast<int>(o.status.rfind("2", 0) == 0 ? A_NORMAL : COLOR_PAIR(kWarn)), k + 2});
+        }
+        return v;
+      };
+      std::uint64_t tag = runPager("HTTP objects", build, true, "j/k move   Enter: save   Backspace or q: back");
+      if (!tag) break;
+      std::string dir = "photon-objects";
+      if (!readLine(tag == 1 ? "Save all objects into directory:" : "Save this object into directory:", dir, dirHist) || dir.empty()) continue;
+      std::vector<HttpObject> pick;
+      if (tag == 1) pick = objs; else pick.push_back(objs[static_cast<std::size_t>(tag - 2)]);
+      std::string err;
+      std::uint64_t bytes = 0;
+      long n = saveObjects(pick, dir, err, &bytes);
+      pickList(n < 0 ? "Could not save: " + err : "Saved " + std::to_string(n) + " file(s), " + fmtBytes(bytes) + ", into " + dir + "/", {"OK"}, 0);
+      timeout(100);
+    }
+  }
+
   void showHelp() {
     auto build = [&](int) {
       std::vector<StyledLine> v;
@@ -660,23 +815,26 @@ struct App {
       l("  F10 or click the bar   menus (arrows, Enter, Esc; or click an item)     click the filter bar: edit the filter     click \"Float64 Photon\": this help");
       l("  j k / arrows / PgUp PgDn   move        g  first packet        G  last packet and follow new ones");
       l("  space                      pause (packets keep buffering)       mouse: click, wheel, double-click for detail");
-      l("  Tab                        flows view   s  statistics   c  cleartext credentials   ?  this help   q  quit");
+      l("  Tab                        flows view (top row / a = back to all packets)   s  statistics   c  cleartext credentials   ?  this help   q  quit");
       h("Finding things");
       l("  /  display filter (live syntax check, Up/Down = history)    P  pick a preset filter from examples/filters.txt");
       l("  f  find text in packets     n / N  next / previous match");
+      l("  F  security findings (scans, floods, ARP spoofing, DNS tunneling, certificates...)     E  HTTP objects: list and save downloaded files");
+      l("  e  export shown packets (.csv .json .txt)     ;  comment on a packet (saved in .pcapng)     R  record new packets to a file");
+      l("  K  load a TLS key log (SSLKEYLOGFILE): decrypts HTTPS, HTTP/2 and shows what is inside");
       l("  m  mark packet     M  next marked packet     x  hide the selected packet's flow     X  show hidden flows");
       h("Looking closer");
       l("  Enter  full-screen detail (all layers, analysis, text, hex)       t  follow the TCP stream of this packet");
-      l("  h  show/hide hex dump       + / -  resize the list      [ ]  scroll the analysis panel");
+      l("  h  show/hide hex dump       + / - / > / <  or  Shift+Down / Shift+Up  =  bigger / smaller packet list      [ ]  scroll the analysis panel");
       l("  r  time column: clock / since start / since previous       d  host names: off / from DNS in capture / + reverse lookups");
-      l("  L  colour legend     T  theme (" + std::string(themeName(0)) + ", " + themeName(1) + ", " + themeName(2) + ")");
+      l("  L  colour legend (on by default)     T  theme (" + std::string(themeName(0)) + ", " + themeName(1) + ", " + themeName(2) + ")");
       h("Saving");
-      l("  w  save the shown packets to a pcap file     W  save only marked packets      (open it again with  photon -r FILE)");
+      l("  w  save the shown packets (.pcap, or .pcapng to keep comments)     W  save only marked packets      (open again with  photon -r FILE)");
       h("Filter language (case-insensitive)");
       l("  protocols   tcp udp icmp icmpv6 arp ip ipv6 dns mdns http http2 tls quic ssh irc dhcp ntp smb mqtt ftp pop3 smtp imap telnet ssdp");
       l("  addresses   host A  src host A  dst host A (IPs or learned names)    net 10.0.0.0/8    mac aa:bb:..");
       l("  ports       port 443    src port 80    dst port 8000-8100       sport / dport are shorthands");
-      l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    expert [\"text\"]    contains \"text\"    name example.com");
+      l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    comment [\"text\"]    expert [\"text\"]    contains \"text\"    name example.com");
       l("  combine     and  or  not  ( )   also && || !          examples:  tcp and port 443     not (arp or mdns)     http and contains \"password\"");
       h("Colours");
       for (int k = 0; k < static_cast<int>(Cat::Count); ++k) v.push_back({std::string("  ") + catLabel(static_cast<Cat>(k)), catAttr(static_cast<Cat>(k)), 0});
@@ -750,8 +908,9 @@ struct App {
   }
 
   // ----------------------------------------------------------------- flows
-  std::string flowEndpoint(const std::string& ip, unsigned port) const {
+  std::string flowEndpoint(const std::string& ip, unsigned port, const std::string& sni = "") const {
     std::string n = nameOf(ip);
+    if (n.empty()) n = sni;
     std::string s = n.empty() ? ip : n;
     if (s.find(':') != std::string::npos) s = "[" + s + "]";
     return port ? s + ":" + std::to_string(port) : s;
@@ -775,7 +934,8 @@ struct App {
       };
       std::stable_sort(order.begin(), order.end(), [&](const Flow* a, const Flow* b) { return key(a) > key(b); });
       const int n = static_cast<int>(order.size()), h = LINES - 4;
-      fsel = std::clamp(fsel, 0, std::max(0, n - 1));
+      const int total = n + 1;  // row 0 is the "All packets" shortcut, flows follow
+      fsel = std::clamp(fsel, 0, total - 1);
       if (fsel < ftop) ftop = fsel;
       if (fsel >= ftop + h) ftop = fsel - h + 1;
 
@@ -783,7 +943,7 @@ struct App {
       drawTitleBar("Flows");
       static const char* sorts[] = {"creation order", "last activity", "bytes", "packets", "problems"};
       attron(A_BOLD);
-      mvprintw(1, 1, "%d flows, sorted by %s (o to change)", n, sorts[flowSort]);
+      mvprintw(1, 1, "%d flows, sorted by %s (o to change)%s", n, sorts[flowSort], store.filterText().empty() ? "" : ("    current filter: " + store.filterText()).c_str());
       attroff(A_BOLD);
       const int ew = std::max(14, (COLS - 76) / 2);
       attron(A_BOLD | A_UNDERLINE);
@@ -791,12 +951,20 @@ struct App {
       mvprintw(2, 0, "%s", (padL("ID", 5) + " " + pad("Proto", 5) + " " + pad("Endpoint A (initiator)", ew) + " " + pad("Endpoint B", ew) + " " + padL("Pkts", 7) + " " +
                            padL("Bytes", 9) + " " + padL("Dur", 8) + " State").c_str());
       attroff(A_BOLD | A_UNDERLINE);
-      for (int r = 0; r < h && ftop + r < n; ++r) {
-        const Flow& f = *order[static_cast<std::size_t>(ftop + r)];
+      for (int r = 0; r < h && ftop + r < total; ++r) {
+        if (ftop + r == 0) {  // "All packets": leaves the flow filter
+          int attr = COLOR_PAIR(kInfo) | A_BOLD | (fsel == 0 ? A_REVERSE : 0);
+          attron(attr);
+          mvhline(3 + r, 0, ' ', COLS);
+          mvprintw(3 + r, 0, "%.*s", COLS, ("  *  All packets  (" + fmtCount(store.totalSeen()) + " captured; Enter clears the filter and shows them all)").c_str());
+          attroff(attr);
+          continue;
+        }
+        const Flow& f = *order[static_cast<std::size_t>(ftop + r - 1)];
         const char* pn = f.ipProto == 6 ? "TCP" : f.ipProto == 17 ? "UDP" : f.ipProto == 1 ? "ICMP" : f.ipProto == 58 ? "ICMP6" : "IP";
         std::string state = f.state == "SYN sent" ? "SYN sent, no reply" : f.state;
         if (f.expertCount) state += "  ! " + std::to_string(f.expertCount) + " problem(s)";
-        std::string t = padL(std::to_string(f.id), 5) + " " + pad(pn, 5) + " " + pad(flowEndpoint(f.a, f.pa), ew) + " " + pad(flowEndpoint(f.b, f.pb), ew) + " " +
+        std::string t = padL(std::to_string(f.id), 5) + " " + pad(pn, 5) + " " + pad(flowEndpoint(f.a, f.pa), ew) + " " + pad(flowEndpoint(f.b, f.pb, f.sni), ew) + " " +
                         padL(fmtCount(f.totalPackets()), 7) + " " + padL(fmtBytes(f.totalBytes()), 9) + " " + padL(fmtDuration(secsBetween(f.first, f.last)), 8) + " " + state;
         PacketInfo fake;
         fake.proto = pn;
@@ -811,7 +979,7 @@ struct App {
         attroff(attr);
       }
       attron(A_DIM);
-      mvprintw(LINES - 1, 0, " j/k move   Enter: show its packets   t: follow stream   x: hide   o: sort   Tab, Backspace or q: back");
+      mvprintw(LINES - 1, 0, " j/k move   Enter: show its packets   a: all packets   t: follow stream   x: hide   o: sort   Backspace/q: back");
       attroff(A_DIM);
       if (!status.empty() && SteadyClock::now() < statusUntil) { attron(A_BOLD | COLOR_PAIR(kWarn)); mvhline(LINES - 1, 0, ' ', COLS); mvprintw(LINES - 1, 1, "%.*s", COLS - 2, status.c_str()); attroff(A_BOLD | COLOR_PAIR(kWarn)); }
       refresh();
@@ -825,22 +993,24 @@ struct App {
         case KEY_NPAGE: fsel += h - 1; break;
         case KEY_PPAGE: fsel -= h - 1; break;
         case 'g': case KEY_HOME: fsel = 0; break;
-        case 'G': case KEY_END: fsel = n - 1; break;
+        case 'G': case KEY_END: fsel = total - 1; break;
+        case 'a': case 'A':  // back to every packet
+          applyFilter("");
+          follow = true;
+          return;
         case 'o': flowSort = (flowSort + 1) % 5; break;
-        case 'x': if (n) { store.hideFlow(order[static_cast<std::size_t>(fsel)]->id); setStatus("flow hidden from the packet list (X in packet view restores)"); } break;
-        case 't': if (n) { showStream(order[static_cast<std::size_t>(fsel)]->id); timeout(100); } break;
+        case 'x': if (fsel > 0) { store.hideFlow(order[static_cast<std::size_t>(fsel - 1)]->id); setStatus("flow hidden from the packet list (X in packet view restores)"); } break;
+        case 't': if (fsel > 0) { showStream(order[static_cast<std::size_t>(fsel - 1)]->id); timeout(100); } break;
         case '\n': case KEY_ENTER:
-          if (n) {
-            applyFilter("flow " + std::to_string(order[static_cast<std::size_t>(fsel)]->id));
-            follow = false;
-            return;
-          }
-          break;
+          if (fsel == 0) { applyFilter(""); follow = true; return; }
+          applyFilter("flow " + std::to_string(order[static_cast<std::size_t>(fsel - 1)]->id));
+          follow = false;
+          return;
         case KEY_MOUSE:
           if (getmouse(&me) == OK) {
             if (me.bstate & BUTTON4_PRESSED) fsel -= 3;
             else if (me.bstate & BUTTON5_PRESSED) fsel += 3;
-            else if (me.y >= 3 && me.y < 3 + h && ftop + me.y - 3 < n) fsel = ftop + me.y - 3;
+            else if (me.y >= 3 && me.y < 3 + h && ftop + me.y - 3 < total) fsel = ftop + me.y - 3;
           }
           break;
         default: break;
@@ -885,8 +1055,8 @@ struct App {
 
   void savePackets(bool markedOnly) {
     std::string name = defaultSaveName();
-    if (!readLine(markedOnly ? "Save marked packets to:" : "Save shown packets to:", name, saveHist) || name.empty()) return;
-    PcapWriter w;
+    if (!readLine(markedOnly ? "Save marked packets to (.pcapng keeps comments):" : "Save shown packets to (.pcapng keeps comments):", name, saveHist) || name.empty()) return;
+    AnyWriter w;
     std::string err;
     if (!w.open(name, err)) { setStatus(err, 6); return; }
     std::size_t n = 0;
@@ -897,6 +1067,53 @@ struct App {
       ++n;
     }
     setStatus("saved " + std::to_string(n) + " packets to " + name + (n ? "" : "  (nothing matched!)"), 6);
+  }
+
+  void exportShown() {
+    std::string name = "photon-export.csv";
+    if (!readLine("Export shown packets to (.csv, .json or .txt):", name, exportHist) || name.empty()) return;
+    std::string err;
+    long n = exportPackets(store, name, false, err);
+    setStatus(n < 0 ? err : "exported " + std::to_string(n) + " packets to " + name, 6);
+  }
+
+  void editComment() {
+    const Captured* c = selected();
+    if (!c) return;
+    std::string text = c->raw.comment;
+    if (!readLine("Comment on packet #" + std::to_string(c->no) + " (empty removes it):", text, commentHist)) return;
+    store.setComment(c->no, text);
+    syncSelection();
+    setStatus(text.empty() ? "comment removed" : "comment added (save as .pcapng to keep it)", 3);
+  }
+
+  void toggleRecording() {
+    if (!opt.readFile.empty()) { setStatus("recording is for live captures; use w to save packets from a file", 5); return; }
+    auto st = session.recording();
+    if (st.active) {
+      session.stopRecording();
+      setStatus("stopped recording " + st.file + " (" + fmtCount(st.packets) + " packets, " + fmtBytes(st.bytes) + ")", 6);
+      return;
+    }
+    std::time_t t = std::time(nullptr);
+    char b[64];
+    std::strftime(b, sizeof b, "photon-live-%Y%m%d-%H%M%S.pcapng", std::localtime(&t));
+    std::string name = b;
+    if (!readLine("Record new packets to (.pcap or .pcapng):", name, recHist) || name.empty()) return;
+    RecorderOptions ro;
+    ro.path = name;
+    std::string err;
+    if (!session.startRecording(ro, err)) { setStatus(err, 6); return; }
+    setStatus("recording to " + name + " (R stops; packets already captured are not included, use w for those)", 6);
+  }
+
+  void loadKeyLogPrompt() {
+    std::string path = analyzer.hasKeyLog() ? analyzer.keyLog().path() : (opt.keylogFile.empty() ? std::string() : opt.keylogFile);
+    if (!readLine("TLS key log file (SSLKEYLOGFILE format):", path, keylogHist) || path.empty()) return;
+    std::string err;
+    if (!analyzer.loadKeyLog(path, err)) { setStatus(err, 6); return; }
+    analyzer.pump(store);
+    setStatus("loaded " + std::to_string(analyzer.keyLog().sessions()) + " TLS sessions from " + path + "; the file is re-read as it grows", 7);
   }
 
   void nextMarked() {
@@ -931,6 +1148,12 @@ struct App {
       case '\t': showFlows(); timeout(100); break;
       case 's': showStats(); timeout(100); break;
       case 'c': showCreds(); timeout(100); break;
+      case 'F': showFindings(); timeout(100); break;
+      case 'E': showObjects(); timeout(100); break;
+      case 'e': exportShown(); break;
+      case ';': editComment(); break;
+      case 'R': toggleRecording(); break;
+      case 'K': loadKeyLogPrompt(); break;
       case 't': if (const Captured* c = selected()) showStream(c->flowId); timeout(100); break;
       case '?': showHelp(); timeout(100); break;
       case '\n': case KEY_ENTER: showDetail(); timeout(100); break;
@@ -949,8 +1172,14 @@ struct App {
       case 'T': theme = (theme + 1) % themeCount(); applyTheme(theme); setStatus(std::string("theme: ") + themeName(theme), 2); break;
       case 'w': savePackets(false); break;
       case 'W': savePackets(true); break;
-      case '+': case '=': splitAdj = std::min(splitAdj + 2, 40); break;
-      case '-': case '_': splitAdj = std::max(splitAdj - 2, -40); break;
+      case '+': case '=': case '>': splitAdj = std::min(splitAdj + 2, 40); break;
+      case '-': case '_': case '<': splitAdj = std::max(splitAdj - 2, -40); break;
+#ifdef KEY_SF
+      case KEY_SF: splitAdj = std::min(splitAdj + 2, 40); break;   // Shift+Down: bigger packet list
+#endif
+#ifdef KEY_SR
+      case KEY_SR: splitAdj = std::max(splitAdj - 2, -40); break;  // Shift+Up: smaller packet list
+#endif
       case ']': panelScroll += 3; break;
       case '[': panelScroll = std::max(0, panelScroll - 3); break;
       case 12: clearok(stdscr, TRUE); break;  // Ctrl-L
@@ -1028,6 +1257,7 @@ struct App {
     so.readFile = opt.readFile;
     so.captureFilter = opt.captureFilter;
     so.ringMb = opt.ringMb;
+    so.record = opt.record;
     if (so.iface.empty() && so.readFile.empty()) {
       if (!chooseInterface(so.iface)) { endwin(); return 0; }
     }
@@ -1039,6 +1269,11 @@ struct App {
     }
     store.setReverseLookup([this](const std::string& ip) { return resolver.lookup(ip); });
     buildMenus();
+    if (!opt.keylogFile.empty()) {
+      std::string kerr;
+      if (analyzer.loadKeyLog(opt.keylogFile, kerr)) setStatus("TLS key log: " + std::to_string(analyzer.keyLog().sessions()) + " sessions from " + opt.keylogFile, 6);
+      else setStatus(kerr, 6);
+    }
     loadPresets();
     if (!opt.displayFilter.empty() && !applyFilter(opt.displayFilter)) { /* message already shown */ }
     if (!session.note().empty()) setStatus(session.note(), 8);

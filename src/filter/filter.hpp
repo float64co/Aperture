@@ -23,11 +23,12 @@ struct FilterTarget {
   std::uint32_t flowId = 0;
   bool marked = false;
   const std::vector<std::string>* expert = nullptr;
+  const std::string* comment = nullptr;  // user annotation on the packet
   std::function<std::string(const std::string&)> nameOf;  // ip -> hostname ("" if unknown); may be empty
 };
 
 struct FNode {
-  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert };
+  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment };
   enum Dir { Any, Src, Dst };
   Kind kind = True;
   std::shared_ptr<FNode> a, b;

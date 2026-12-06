@@ -245,6 +245,11 @@ class Parser {
 
     if (k == "true" || k == "all" || k == "any") return mk(FNode::True);
     if (k == "marked") return mk(FNode::Marked);
+    if (k == "comment") {
+      auto n = mk(FNode::Comment);
+      if (cur().type == Tok::Str) n->text = lower(next().text);
+      return n;
+    }
     if (k == "expert") {
       auto n = mk(FNode::Expert);
       if (cur().type == Tok::Str) n->text = lower(next().text);
@@ -398,6 +403,7 @@ bool eval(const FNode& n, const FilterTarget& t) {
     case FNode::Flag: return i.ipProto == 6 && (i.tcpFlags & n.lo) == n.lo;
     case FNode::Flow: return t.flowId == n.lo;
     case FNode::Marked: return t.marked;
+    case FNode::Comment: return t.comment && !t.comment->empty() && (n.text.empty() || icontains(*t.comment, n.text));
     case FNode::Expert: {
       if (!t.expert || t.expert->empty()) return false;
       if (n.text.empty()) return true;

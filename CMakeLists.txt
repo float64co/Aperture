@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.16)
-project(photon VERSION 0.2.0 LANGUAGES CXX)
+project(photon VERSION 0.2.0
+        DESCRIPTION "A fast terminal packet sniffer with a clickable ncurses UI. Live Linux capture (AF_PACKET), pcap/pcapng files, kernel BPF filters, flows, TCP stream follow, and cleartext-credential spotting. C++17."
+        LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,9 +46,11 @@ endif()
 add_library(photon_core
   src/parse/decode.cpp src/parse/analyze.cpp src/parse/detectors.cpp src/parse/hexdump.cpp
   src/filter/filter.cpp src/bpf/bpf.cpp
-  src/io/pcap_io.cpp
-  src/core/store.cpp src/core/stream.cpp
-  src/net/resolver.cpp)
+  src/io/pcap_io.cpp src/io/recorder.cpp
+  src/core/store.cpp src/core/stream.cpp src/core/tls_decrypt.cpp src/core/findings.cpp src/core/export.cpp src/core/flow_analysis.cpp
+  src/net/resolver.cpp
+  src/crypto/crypto.cpp
+  src/app/inflate.cpp src/app/hpack.cpp src/app/appdecode.cpp src/app/quic_initial.cpp)
 target_include_directories(photon_core PUBLIC src)
 target_link_libraries(photon_core PUBLIC Threads::Threads)
 
@@ -55,7 +59,7 @@ set(CAPTURE_SRC src/capture/capture_factory.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND CAPTURE_SRC src/capture/af_packet_source.cpp src/capture/interfaces_linux.cpp)
 elseif(WIN32)
-  list(APPEND CAPTURE_SRC src/capture/npcap_source.cpp)  # Npcap, loaded at runtime. Not yet built on Windows.
+  list(APPEND CAPTURE_SRC src/capture/npcap_source.cpp)  # Npcap, loaded at runtime.
 endif()
 add_library(photon_capture ${CAPTURE_SRC} src/session/session.cpp)
 target_link_libraries(photon_capture PUBLIC photon_core)
@@ -102,14 +106,27 @@ function(photon_test name)
   add_executable(${name} tests/${name}.cpp)
   target_include_directories(${name} PRIVATE tests)
   target_compile_definitions(${name} PRIVATE
-    PHOTON_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples" PHOTON_TMP_DIR="${CMAKE_BINARY_DIR}")
+    PHOTON_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples" PHOTON_TMP_DIR="${CMAKE_BINARY_DIR}"
+    PHOTON_FIXTURES_DIR="${CMAKE_SOURCE_DIR}/tests/fixtures")
   target_link_libraries(${name} PRIVATE photon_core ${ARGN})
+  # The tests use assert(); never let a Release/RelWithDebInfo build silently turn them into no-ops.
+  if(MSVC)
+    target_compile_options(${name} PRIVATE /UNDEBUG)
+  else()
+    target_compile_options(${name} PRIVATE -UNDEBUG)
+  endif()
   add_test(NAME ${name} COMMAND ${name})
 endfunction()
+photon_test(crypto_test)
+photon_test(inflate_test)
 photon_test(parse_test)
 photon_test(filter_test)
 photon_test(bpf_test)
 photon_test(store_test)
+photon_test(tls_test)
+photon_test(quic_test)
+photon_test(findings_test)
+photon_test(export_test)
 photon_test(fuzz_smoke_test)
 
 if(PHOTON_FUZZ)

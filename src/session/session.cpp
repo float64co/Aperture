@@ -32,6 +32,7 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
     }
   }
   desc_ = src_->describe();
+  if (!opt.record.path.empty() && !startRecording(opt.record, err)) { src_->close(); return false; }
   running_ = true;
   th_ = std::thread([this] { run(); });
   return true;
@@ -40,6 +41,7 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
 void Session::stop() {
   running_ = false;
   if (th_.joinable()) th_.join();
+  stopRecording();
   if (src_) src_->close();
 }
 
@@ -62,7 +64,12 @@ void Session::run() {
       t.data = raw.data.data();
       t.len = raw.data.size();
       t.wireLen = raw.wireLen;
+      t.comment = &raw.comment;
       if (!filter_->matches(t)) { ++rejected_; continue; }
+    }
+    if (recording_) {
+      std::lock_guard<std::mutex> rl(recMu_);
+      if (!recorder_.write(raw)) { recError_ = recorder_.error().empty() ? "write failed" : recorder_.error(); recording_ = false; }
     }
     dp.raw = std::move(raw);
     std::lock_guard<std::mutex> lk(mu_);
@@ -80,6 +87,32 @@ std::size_t Session::drain(std::vector<DecodedPacket>& out, std::size_t max) {
     ++n;
   }
   return n;
+}
+
+bool Session::startRecording(const RecorderOptions& opt, std::string& err) {
+  std::lock_guard<std::mutex> lk(recMu_);
+  recError_.clear();
+  if (!recorder_.open(opt, err)) return false;
+  recording_ = true;
+  return true;
+}
+
+void Session::stopRecording() {
+  std::lock_guard<std::mutex> lk(recMu_);
+  recording_ = false;
+  recorder_.close();
+}
+
+Session::RecStatus Session::recording() const {
+  std::lock_guard<std::mutex> lk(recMu_);
+  RecStatus r;
+  r.active = recording_;
+  r.file = recorder_.currentFile();
+  r.packets = recorder_.packets();
+  r.bytes = recorder_.totalBytes();
+  r.files = recorder_.filesWritten();
+  r.error = recError_;
+  return r;
 }
 
 std::size_t Session::buffered() const {

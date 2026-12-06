@@ -6,10 +6,16 @@
 #include <iostream>
 #include <random>
 
+#include "app/appdecode.hpp"
+#include "app/hpack.hpp"
+#include "app/inflate.hpp"
+#include "app/quic_initial.hpp"
 #include "bpf/bpf.hpp"
+#include "core/tls_decrypt.hpp"
 #include "core/store.hpp"
 #include "core/stream.hpp"
 #include "io/pcap_io.hpp"
+#include "quic_builder.hpp"
 #include "sample_traffic.hpp"
 
 using namespace photon;
@@ -115,5 +121,111 @@ int main() {
     for (int k = 0; k < 100000 && r.next(p); ++k) ++pkts;
   }
 
-  std::cout << "ok (" << decoded << " frames, " << matched << " filter hits, " << compiled << " random filters compiled, " << pkts << " packets re-read)\n";
+  // ---- 4. application decoders (HTTP/1, HTTP/2, HPACK, gzip) and QUIC on corrupted streams ----
+  auto mutateStr = [&](std::string s) {
+    switch (rnd(5)) {
+      case 0: for (unsigned k = 0, n = 1 + rnd(10); k < n && !s.empty(); ++k) s[rnd(static_cast<unsigned>(s.size()))] = static_cast<char>(rng()); break;
+      case 1: s.resize(rnd(static_cast<unsigned>(s.size()) + 1)); break;
+      case 2: for (unsigned k = 0, n = rnd(80); k < n; ++k) s.push_back(static_cast<char>(rng())); break;
+      case 3: if (s.size() > 4) { unsigned a = rnd(static_cast<unsigned>(s.size() - 4)); for (unsigned k = 0; k < 4; ++k) s[a + k] = static_cast<char>(0xff); } break;
+      default: s.assign(rnd(300), 0); for (auto& c : s) c = static_cast<char>(rng()); break;
+    }
+    return s;
+  };
+  std::vector<std::pair<std::string, std::string>> app;  // (client bytes, server bytes) seeds
+  {
+    Store st;
+    for (const char* fx : {"h2_tls13", "h2_tls12", "http1_post", "tls13_aes128", "tls12_gcm128"}) {
+      PcapReader rd;
+      std::string e;
+      if (!rd.open(std::string(PHOTON_FIXTURES_DIR) + "/" + fx + ".pcap", e)) continue;
+      Store s2;
+      RawPacket rp;
+      while (rd.next(rp)) { PacketInfo i = decode(rp.data.data(), rp.data.size(), rp.wireLen); s2.add(std::move(rp), std::move(i)); rp = RawPacket(); }
+      KeyLog kl;
+      kl.load(std::string(PHOTON_FIXTURES_DIR) + "/" + fx + ".keys", e);
+      for (auto& f : s2.flows()) if (f.tls) {
+        TlsDecrypted d = decryptFlow(s2, kl, f.id);
+        app.emplace_back(d.app[0].data, d.app[1].data);
+      }
+    }
+    app.emplace_back("GET /a HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\n\r\nabcd", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n");
+    app.emplace_back("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n", std::string());
+  }
+  std::size_t decodedApp = 0;
+  for (int iter = 0; iter < 20000 && !app.empty(); ++iter) {
+    auto& seed = app[rnd(static_cast<unsigned>(app.size()))];
+    DirData c, sv;
+    c.data = rnd(3) ? mutateStr(seed.first) : seed.first;
+    sv.data = rnd(3) ? mutateStr(seed.second) : seed.second;
+    c.marks = {{0, 1}}; sv.marks = {{0, 2}};
+    if (rnd(4) == 0) c.gaps.push_back(rnd(static_cast<unsigned>(c.data.size()) + 1));
+    AppDecoded r = decodeApplication(c, sv);
+    decodedApp += r.objects.size();
+  }
+  {
+    std::string out;
+    for (int iter = 0; iter < 30000; ++iter) {
+      std::string in;
+      for (unsigned k = 0, n = rnd(200); k < n; ++k) in.push_back(static_cast<char>(rng()));
+      inflateRaw(in, out, 1 << 20);
+      if (in.size() > 2) { in[0] = static_cast<char>(0x1f); in[1] = static_cast<char>(0x8b); in[2] = 8; }
+      gunzip(in, out, 1 << 20);
+      zlibDecompress(in, out, 1 << 20);
+      HpackDecoder hd;
+      std::vector<Header> hv;
+      hd.decode(reinterpret_cast<const std::uint8_t*>(in.data()), in.size(), hv);
+      std::string hs;
+      huffmanDecode(reinterpret_cast<const std::uint8_t*>(in.data()), in.size(), hs);
+    }
+  }
+  {
+    QuicInitialTracker qt;
+    QuicHello qh;
+    pb::Bytes rec = pb::tlsClientHello("fuzz.example");
+    pb::Bytes hello(rec.begin() + 5, rec.end());
+    pb::Bytes good = qb::quicInitial(crypto::fromHex("8394c8f03e515708"), 0, 0, hello);
+    for (int iter = 0; iter < 20000; ++iter) {
+      pb::Bytes p = rnd(4) ? mutate(good, pool) : good;
+      if (rnd(3) == 0) { p.resize(rnd(static_cast<unsigned>(p.size()) + 1)); }
+      qt.feed(p.data(), p.size(), qh);
+    }
+  }
+
+  // ---- 5. TLS decryption on corrupted ciphertext and key logs ----
+  {
+    std::string e;
+    PcapReader rd;
+    if (rd.open(std::string(PHOTON_FIXTURES_DIR) + "/tls13_aes128.pcap", e)) {
+      Store s2;
+      RawPacket rp;
+      while (rd.next(rp)) { PacketInfo i = decode(rp.data.data(), rp.data.size(), rp.wireLen); s2.add(std::move(rp), std::move(i)); rp = RawPacket(); }
+      KeyLog kl;
+      kl.load(std::string(PHOTON_FIXTURES_DIR) + "/tls13_aes128.keys", e);
+      Reassembled ra = reassemble(s2, 1);
+      for (int iter = 0; iter < 3000; ++iter) {
+        DirData d[2] = {ra.dir[0], ra.dir[1]};
+        for (auto& x : d) if (rnd(2)) x.data = mutateStr(x.data);
+        if (rnd(5) == 0) d[rnd(2)].gaps.push_back(rnd(200));
+        TlsDecrypted t = decryptStreams(d, kl);
+        (void)t;
+      }
+      const std::string kp = std::string(PHOTON_TMP_DIR) + "/fuzz.keys";
+      for (int iter = 0; iter < 300; ++iter) {
+        std::string text;
+        for (unsigned k = 0, n = rnd(6); k < n; ++k) {
+          text += rnd(2) ? "CLIENT_RANDOM " : "CLIENT_TRAFFIC_SECRET_0 ";
+          for (unsigned j = 0, m = rnd(70); j < m; ++j) text += "0123456789abcdefXYZ "[rnd(20)];
+          text += " ";
+          for (unsigned j = 0, m = rnd(100); j < m; ++j) text += "0123456789abcdef"[rnd(16)];
+          text += "\n";
+        }
+        std::ofstream(kp, std::ios::binary | std::ios::trunc) << text;
+        KeyLog k2;
+        k2.load(kp, e);
+      }
+    }
+  }
+
+  std::cout << "ok (" << decoded << " frames, " << matched << " filter hits, " << compiled << " random filters compiled, " << pkts << " packets re-read, " << decodedApp << " http objects decoded)\n";
 }

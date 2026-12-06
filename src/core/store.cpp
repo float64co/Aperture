@@ -26,6 +26,7 @@ FilterTarget Store::target(const Captured& c) const {
   t.flowId = c.flowId;
   t.marked = c.marked;
   t.expert = &c.expert;
+  t.comment = &c.raw.comment;
   t.nameOf = [this](const std::string& ip) { return nameFor(ip); };
   return t;
 }
@@ -49,13 +50,15 @@ void Store::add(RawPacket&& raw, PacketInfo&& info) {
   if (c.no == 1) firstTs_ = c.raw.ts;
 
   for (auto& a : c.info.dnsAnswers) names_[a.ip] = {a.name, c.no};
-  for (auto& cr : c.info.credentials) creds_.push_back({c.no, cr.kind, cr.detail, c.info.src, c.info.dst});
+  for (auto& cr : c.info.credentials) addCredential({c.no, cr.kind, cr.detail, c.info.src, c.info.dst});
 
   trackFlow(c);
+  trackQuic(c);
   for (auto it = c.expert.rbegin(); it != c.expert.rend(); ++it) c.info.notes.insert(c.info.notes.begin(), "EXPERT: " + *it);
   updateStats(c);
 
   pkts_.push_back(std::move(c));
+  findings_.observe(pkts_.back());
   if (pkts_.size() > max_) {
     pkts_.pop_front();
     std::uint64_t first = pkts_.front().no;
@@ -93,8 +96,36 @@ void Store::trackFlow(Captured& c) {
   f.dir[d].packets++;
   f.dir[d].bytes += c.raw.wireLen ? c.raw.wireLen : c.raw.data.size();
   f.packets.push_back(c.no);
+  if (i.proto == "TLS") f.tls = true;
+  if (!i.sni.empty() && f.sni.empty()) f.sni = i.sni;
   if (i.ipProto == 6 && i.hasPorts) trackTcp(f, d, c);
   f.expertCount += static_cast<int>(c.expert.size());
+}
+
+// QUIC Initial packets are readable by anyone: pull the server name out of the client's ClientHello.
+void Store::trackQuic(Captured& c) {
+  PacketInfo& i = c.info;
+  if (i.proto != "QUIC" || i.dport != 443 || !c.flowId || i.payloadLen == 0 || i.payloadOff + i.payloadLen > c.raw.data.size()) return;
+  QuicHello hello;
+  auto r = quic_.feed(c.raw.data.data() + i.payloadOff, i.payloadLen, hello);
+  using R = QuicInitialTracker::Result;
+  if (r == R::Fragment) {
+    i.notes.push_back("QUIC Initial decrypted (keys derive from the connection ID): ClientHello continues in the next packet");
+  } else if (r == R::Undecryptable) {
+    i.notes.push_back("QUIC Initial could not be decrypted");
+  } else if (r == R::HelloComplete) {
+    i.notes.push_back("QUIC Initial decrypted: the TLS ClientHello is readable");
+    for (auto& n : hello.notes) i.notes.push_back(n);
+    if (!hello.sni.empty()) {
+      i.sni = hello.sni;
+      i.summary = "Initial  SNI " + hello.sni;
+      Flow& f = flows_[c.flowId - 1];
+      f.sni = hello.sni;
+      f.tls = false;
+      for (std::uint64_t no : f.packets)  // earlier fragments of the same flow learn the name too
+        if (Captured* e = findMutable(no)) e->info.sni = hello.sni;
+    }
+  }
 }
 
 void Store::trackTcp(Flow& f, int d, Captured& c) {
@@ -200,6 +231,13 @@ std::vector<unsigned> Store::packetsPerSecond(int seconds) const {
   return out;
 }
 
+bool Store::addCredential(const Credential& c) {
+  std::string key = std::to_string(c.no) + '\x01' + c.kind + '\x01' + c.detail;
+  if (!credKeys_.insert(key).second) return false;
+  creds_.push_back(c);
+  return true;
+}
+
 std::string Store::learnedFrom(const std::string& ip, std::uint64_t* no) const {
   auto it = names_.find(ip);
   if (it == names_.end()) return "";
@@ -235,6 +273,13 @@ void Store::toggleMark(std::uint64_t no) {
   if (filterText_.find("marked") != std::string::npos) refilter();
 }
 
+void Store::setComment(std::uint64_t no, const std::string& text) {
+  Captured* c = findMutable(no);
+  if (!c) return;
+  c->raw.comment = text;
+  if (filterText_.find("comment") != std::string::npos) refilter();
+}
+
 std::size_t Store::markedCount() const { return marks_.size(); }
 
 void Store::hideFlow(std::uint32_t id) { if (id) { hidden_.insert(id); refilter(); } }
@@ -250,7 +295,7 @@ int Store::findText(const std::string& needle, int from, int dir) const {
     const Captured* c = find(visible_[static_cast<std::size_t>(idx)]);
     if (!c) continue;
     const PacketInfo& i = c->info;
-    bool hit = icontains(i.summary, n) || icontains(i.proto, n) || icontains(i.src, n) || icontains(i.dst, n) || icontains(i.sni, n);
+    bool hit = icontains(c->raw.comment, n) || icontains(i.summary, n) || icontains(i.proto, n) || icontains(i.src, n) || icontains(i.dst, n) || icontains(i.sni, n);
     for (auto* v : {&i.notes, &i.strings}) for (auto& s : *v) if (!hit && icontains(s, n)) hit = true;
     if (!hit && i.payloadLen && i.payloadOff + i.payloadLen <= c->raw.data.size()) {
       const std::uint8_t* d = c->raw.data.data() + i.payloadOff;
