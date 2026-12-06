@@ -82,6 +82,19 @@ inline bool base64Decode(const std::string& in, std::string& out) {
   return true;
 }
 
+// Packet text is untrusted: before it reaches a terminal or a text file, replace control characters
+// (including UTF-8 encoded C1 codes) so it cannot carry escape sequences.
+inline std::string printable(const std::string& in) {
+  std::string out;
+  for (std::size_t i = 0; i < in.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(in[i]);
+    const unsigned char n = i + 1 < in.size() ? static_cast<unsigned char>(in[i + 1]) : 0;
+    if (c == 0xc2 && n >= 0x80 && n <= 0x9f) { out += '.'; ++i; }
+    else out += (c < 0x20 && c != '\t') || c == 0x7f ? '.' : static_cast<char>(c);
+  }
+  return out;
+}
+
 inline std::string urlDecode(const std::string& in) {
   std::string out;
   for (std::size_t i = 0; i < in.size(); ++i) {

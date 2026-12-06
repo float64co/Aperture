@@ -18,6 +18,8 @@ std::string lower(std::string s) {
 
 // ---- tokenizer ------------------------------------------------------------
 
+constexpr std::size_t kMaxTokens = 1000;
+
 struct Tok {
   enum Type { Word, Str, LParen, RParen, Op, Not, End } type = End;
   std::string text;
@@ -25,8 +27,12 @@ struct Tok {
 };
 
 bool tokenize(const std::string& s, std::vector<Tok>& out, std::string& err) {
+  // strchr() below also matches the terminating NUL, so an embedded one would never be consumed.
+  if (s.find('\0') != std::string::npos) { err = "filter contains a NUL byte"; return false; }
   std::size_t i = 0;
   while (i < s.size()) {
+    // The parser, evaluator and destructor all recurse over the tree: bound its depth.
+    if (out.size() >= kMaxTokens) { err = "filter is too long"; return false; }
     char c = s[i];
     if (std::isspace(static_cast<unsigned char>(c))) { ++i; continue; }
     Tok t;

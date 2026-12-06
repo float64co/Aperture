@@ -113,6 +113,7 @@ bool PcapReader::nextNg(RawPacket& out) {
       std::uint32_t cap = u32(&body[12]), orig = u32(&body[16]);
       if (20 + std::size_t(cap) > body.size()) { err_ = "corrupt packet block"; return false; }
       double secs = double(ticks) * ifaces_[id].tick;
+      if (!(secs >= 0 && secs < 9e9)) secs = 0;  // a crafted time would overflow the clock type
       std::uint64_t whole = static_cast<std::uint64_t>(secs);
       out.ts = toTime(whole, static_cast<std::uint64_t>((secs - double(whole)) * 1e9));
       out.data.assign(body.begin() + 20, body.begin() + 20 + cap);

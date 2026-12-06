@@ -78,5 +78,10 @@ int main() {
     for (auto& e : errs) std::cerr << e << "\n";
     assert(errs.empty() && ps.size() > 10);
   }
+  // Hostile input must be refused, not loop forever or overflow the stack.
+  for (const std::string& bad : {std::string("tcp\0", 4), std::string(100000, '(') + "tcp", std::string(100000, '!') + " tcp"}) {
+    std::string err;
+    assert(!aperture::Filter::compile(bad, err) && !err.empty());
+  }
   std::cout << "ok\n";
 }

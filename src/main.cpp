@@ -8,6 +8,7 @@
 #include <string>
 #include <thread>
 
+#include "parse/format.hpp"
 #include "capture/capture_source.hpp"
 #include "core/export.hpp"
 #include "core/flow_analysis.hpp"
@@ -97,8 +98,8 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
       for (auto& f : store->findings()) order.push_back(&f);
       std::stable_sort(order.begin(), order.end(), [](const aperture::Finding* a, const aperture::Finding* b) { return a->severity > b->severity; });
       for (const aperture::Finding* f : order)
-        std::printf("[%s] %s: %s  (packet #%llu%s)\n    %s\n", aperture::severityName(f->severity), f->kind.c_str(), f->title.c_str(), static_cast<unsigned long long>(f->packetNo),
-                    f->count > 1 ? (", seen " + std::to_string(f->count) + " times").c_str() : "", f->detail.c_str());
+        std::printf("[%s] %s: %s  (packet #%llu%s)\n    %s\n", aperture::severityName(f->severity), f->kind.c_str(), aperture::fmt::printable(f->title).c_str(), static_cast<unsigned long long>(f->packetNo),
+                    f->count > 1 ? (", seen " + std::to_string(f->count) + " times").c_str() : "", aperture::fmt::printable(f->detail).c_str());
     }
     if (!batch.exportPath.empty()) {
       long n = aperture::exportPackets(*store, batch.exportPath, false, berr);
@@ -135,7 +136,7 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
       if (i.hasPorts) { src += ":" + std::to_string(i.sport); dst += ":" + std::to_string(i.dport); }
       ++printed;
       std::printf("%6ld %10.6f %-24s %-24s %-7s %5u %s\n", seen, std::chrono::duration<double>(d.raw.ts - first).count(), src.c_str(), dst.c_str(),
-                  i.proto.c_str(), d.raw.wireLen, i.summary.c_str());
+                  i.proto.c_str(), d.raw.wireLen, aperture::fmt::printable(i.summary).c_str());
       if (count > 0 && printed >= count) { summary(); return rc; }
     }
     if (batch.empty()) {
@@ -172,6 +173,9 @@ int main(int argc, char** argv) {
     else if (is("-G")) opt.record.maxSeconds = std::strtod(arg(), nullptr);
     else if (is("-W")) opt.record.maxFiles = static_cast<unsigned>(std::strtoul(arg(), nullptr, 10));
     else if (is("--keylog")) opt.keylogFile = arg();
+    else if (is("-C")) opt.record.maxBytes = std::strtoull(arg(), nullptr, 10) * 1000000;
+    else if (is("-G")) opt.record.maxSeconds = std::strtod(arg(), nullptr);
+    else if (is("-W")) opt.record.maxFiles = static_cast<unsigned>(std::strtoul(arg(), nullptr, 10));
     else if (is("--blocklist")) opt.intel.blocklists.push_back(arg());
     else if (is("--geoip")) opt.intel.geoip = arg();
     else if (is("--allow-countries")) opt.intel.allowCountries = arg();
@@ -182,7 +186,7 @@ int main(int argc, char** argv) {
     else if (is("-N")) count = std::strtol(arg(), nullptr, 10);
     else if (is("-s")) seconds = std::strtod(arg(), nullptr);
     else if (is("--no-mouse")) opt.mouse = false;
-    else if (is("--theme")) opt.theme = std::atoi(arg());
+    else if (is("--theme")) opt.theme = std::max(0, std::atoi(arg()));
     else if (is("-h", "--help")) { usage(argv[0]); return 0; }
     else { usage(argv[0]); return 2; }
   }

@@ -6,10 +6,13 @@
 #include <filesystem>
 #include <fstream>
 
+#include "parse/format.hpp"
+
 namespace aperture {
 namespace {
 
-std::string csvField(const std::string& s) {
+std::string csvField(const std::string& raw) {
+  const std::string s = fmt::printable(raw);
   bool quote = s.find_first_of(",\"\r\n") != std::string::npos;
   // Spreadsheets run text starting with = + - @ as formulas; neutralise that for untrusted packet text.
   bool formula = !s.empty() && (s[0] == '=' || s[0] == '+' || s[0] == '-' || s[0] == '@');
@@ -73,17 +76,17 @@ std::string isoTime(TimePoint tp) {
 long exportPackets(const Store& store, const std::string& path, bool markedOnly, std::string& err) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) { err = "cannot write " + path; return -1; }
-  const ExportFormat fmt = exportFormatFor(path);
+  const ExportFormat format = exportFormatFor(path);
   long n = 0;
-  if (fmt == ExportFormat::Csv) out << "no,time,src,dst,sport,dport,proto,length,summary,flow,expert,comment,sni\n";
-  if (fmt == ExportFormat::Json) out << "[\n";
+  if (format == ExportFormat::Csv) out << "no,time,src,dst,sport,dport,proto,length,summary,flow,expert,comment,sni\n";
+  if (format == ExportFormat::Json) out << "[\n";
   for (std::uint64_t no : store.visible()) {
     const Captured* c = store.find(no);
     if (!c || (markedOnly && !c->marked)) continue;
     const PacketInfo& i = c->info;
     std::string expert;
     for (auto& e : c->expert) expert += (expert.empty() ? "" : "; ") + e;
-    switch (fmt) {
+    switch (format) {
       case ExportFormat::Csv:
         out << c->no << ',' << isoTime(c->raw.ts) << ',' << csvField(i.src) << ',' << csvField(i.dst) << ',' << (i.hasPorts ? std::to_string(i.sport) : "") << ','
             << (i.hasPorts ? std::to_string(i.dport) : "") << ',' << csvField(i.proto) << ',' << c->raw.wireLen << ',' << csvField(i.summary) << ',' << c->flowId << ','
@@ -101,13 +104,13 @@ long exportPackets(const Store& store, const std::string& path, bool markedOnly,
         if (i.hasPorts) { a += ":" + std::to_string(i.sport); b += ":" + std::to_string(i.dport); }
         char head[160];
         std::snprintf(head, sizeof head, "%6llu %s %-24s %-24s %-7s %5u ", static_cast<unsigned long long>(c->no), isoTime(c->raw.ts).c_str(), a.c_str(), b.c_str(), i.proto.c_str(), c->raw.wireLen);
-        out << head << i.summary << (c->raw.comment.empty() ? "" : "   // " + c->raw.comment) << '\n';
+        out << fmt::printable(head + i.summary + (c->raw.comment.empty() ? "" : "   // " + c->raw.comment)) << '\n';
         break;
       }
     }
     ++n;
   }
-  if (fmt == ExportFormat::Json) out << "\n]\n";
+  if (format == ExportFormat::Json) out << "\n]\n";
   if (!out) { err = "write failed: " + path; return -1; }
   return n;
 }
