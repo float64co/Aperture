@@ -367,7 +367,7 @@ struct App {
       int bx, by, bw, bh;
       drawDropdown(mi, sel, bx, by, bw, bh);
       refresh();
-      int ch = getch();
+      int ch = readKey();
       if (ch == ERR || ch == KEY_RESIZE) continue;
       const auto& items = menus[static_cast<std::size_t>(mi)].items;
       const int n = static_cast<int>(items.size());
@@ -929,7 +929,7 @@ struct App {
       mvprintw(LINES - 1, 0, " any key: back");
       attroff(A_DIM);
       refresh();
-      int ch = getch();
+      int ch = readKey();
       if (ch != ERR && ch != KEY_RESIZE && ch != KEY_MOUSE) return;
     }
   }
@@ -1011,7 +1011,7 @@ struct App {
       if (!status.empty() && SteadyClock::now() < statusUntil) { attron(A_BOLD | COLOR_PAIR(kWarn)); mvhline(LINES - 1, 0, ' ', COLS); mvprintw(LINES - 1, 1, "%.*s", COLS - 2, status.c_str()); attroff(A_BOLD | COLOR_PAIR(kWarn)); }
       refresh();
 
-      int ch = getch();
+      int ch = readKey();
       MEVENT me;
       switch (ch) {
         case 'q': case 27: case '\t': case KEY_BACKSPACE: case 127: case 8: return;
@@ -1313,7 +1313,7 @@ struct App {
       pump();
       drawPackets();
       timeout(!paused && session.buffered() > 0 ? 0 : 100);  // backlog: don't sit waiting for a key
-      int ch = getch();
+      int ch = readKey();
       if (ch == ERR) continue;
       if (handleKey(ch)) break;
     }

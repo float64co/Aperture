@@ -18,6 +18,10 @@ std::string fmtCount(std::uint64_t v);                        // 1,234,567
 std::string fmtBytes(std::uint64_t v);                        // 1.2 MB
 std::string fmtDuration(double seconds);                      // 1m 05s
 
+// getch() for every view: returns KEY_RESIZE once LINES/COLS match a resized terminal.
+// Resizes are only noticed while this is being called, so don't block in it (use a timeout).
+int readKey();
+
 // Row 0: " Float64 " (white on black) + " Aperture" (+ optional breadcrumb), blue on white to the right edge.
 void drawTitleBar(const std::string& crumb = "");
 

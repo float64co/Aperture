@@ -55,6 +55,19 @@ std::string fmtDuration(double s) {
   return b;
 }
 
+int readKey() {
+  const int ch = getch();
+#ifdef PDCURSES
+  // ncurses follows SIGWINCH by itself; PDCurses (Windows) has to be told to adopt the new size.
+  if (ch == KEY_RESIZE || is_termresized()) {
+    resize_term(0, 0);
+    clearok(curscr, TRUE);
+    return KEY_RESIZE;
+  }
+#endif
+  return ch;
+}
+
 void drawTitleBar(const std::string& crumb) {
   attron(COLOR_PAIR(kTitle));
   mvhline(0, 0, ' ', COLS);
@@ -74,7 +87,7 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
     if (cur >= static_cast<int>(lines.size())) cur = 0;
   }
   int lastCols = COLS;
-  timeout(-1);
+  timeout(200);  // not blocking: Windows resizes are found by polling
   for (;;) {
     if (COLS != lastCols) { lines = build(COLS); lastCols = COLS; }
     const int h = LINES - 2, total = static_cast<int>(lines.size());
@@ -100,7 +113,7 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
     attroff(A_DIM);
     refresh();
 
-    int ch = getch();
+    int ch = readKey();
     MEVENT me;
     switch (ch) {
       case 'q': case 27: case KEY_BACKSPACE: case 127: case 8: case KEY_F(1): timeout(100); return 0;
@@ -142,11 +155,14 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
   int hist = static_cast<int>(history.size());
   std::string saved;
   curs_set(1);
-  timeout(-1);
+  timeout(200);  // not blocking: Windows resizes are found by polling
   bool accepted = false;
+  int lastY = LINES - 1;
   for (;;) {
     std::string err = validate ? validate(buf) : "";
     const int y = LINES - 1;
+    if (lastY != y && lastY < LINES) { move(lastY, 0); clrtoeol(); }
+    lastY = y;
     attron(COLOR_PAIR(kTitle));
     mvhline(y, 0, ' ', COLS);
     mvprintw(y, 0, " %s ", label.c_str());
@@ -169,7 +185,7 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
     move(y, x0 + static_cast<int>(pos - start));
     refresh();
 
-    int ch = getch();
+    int ch = readKey();
     if (ch == 27) break;
     if (ch == '\n' || ch == KEY_ENTER) {
       if (!validate || validate(buf).empty()) { accepted = true; break; }
@@ -244,7 +260,8 @@ int pickList(const std::string& title, std::vector<std::string> items, int initi
     wrefresh(win);
     delwin(win);
 
-    int ch = getch();
+    int ch = readKey();
+    if (ch == KEY_RESIZE) { touchwin(stdscr); wnoutrefresh(stdscr); top = 0; continue; }
     if (ch == ERR) { if (refresh && refresh(items)) {} continue; }
     if (ch == 'q' || ch == 27) break;
     if (ch == '\n' || ch == KEY_ENTER) { result = n ? sel : -1; break; }
