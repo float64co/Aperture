@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstring>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using Clock = std::chrono::system_clock;
@@ -211,4 +211,4 @@ bool AnyWriter::open(const std::string& path, std::string& err) {
   return ng_ ? pcapng_.open(path, err) : pcap_.open(path, err);
 }
 
-}  // namespace photon
+}  // namespace aperture

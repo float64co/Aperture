@@ -8,13 +8,13 @@
 #include "core/tls_decrypt.hpp"
 #include "io/pcap_io.hpp"
 
-using namespace photon;
+using namespace aperture;
 
 static Store load(const std::string& pcap) {
   Store st;
   PcapReader r;
   std::string err;
-  if (!r.open(std::string(PHOTON_FIXTURES_DIR) + "/" + pcap, err)) { std::cerr << err << "\n"; std::abort(); }
+  if (!r.open(std::string(APERTURE_FIXTURES_DIR) + "/" + pcap, err)) { std::cerr << err << "\n"; std::abort(); }
   RawPacket p;
   while (r.next(p)) {
     PacketInfo i = decode(p.data.data(), p.data.size(), p.wireLen);
@@ -41,12 +41,12 @@ struct Case {
 
 int main() {
   const Case cases[] = {
-      {"tls12_gcm128", "TLS 1.2", "ECDHE-ECDSA-AES128-GCM-SHA256", "GET /hello", "hello from photon test server"},
+      {"tls12_gcm128", "TLS 1.2", "ECDHE-ECDSA-AES128-GCM-SHA256", "GET /hello", "hello from aperture test server"},
       {"tls12_gcm256", "TLS 1.2", "ECDHE-ECDSA-AES256-GCM-SHA384", "GET /index.html", "secret dashboard"},
-      {"tls12_chacha", "TLS 1.2", "ECDHE-ECDSA-CHACHA20-POLY1305", "GET /hello", "hello from photon test server"},
+      {"tls12_chacha", "TLS 1.2", "ECDHE-ECDSA-CHACHA20-POLY1305", "GET /hello", "hello from aperture test server"},
       {"tls13_aes128", "TLS 1.3", "TLS_AES_128_GCM_SHA256", "GET /hello", "secret dashboard"},
       {"tls13_aes256", "TLS 1.3", "TLS_AES_256_GCM_SHA384", "GET /data.json", "\"balance\":1234"},
-      {"tls13_chacha", "TLS 1.3", "TLS_CHACHA20_POLY1305_SHA256", "GET /hello", "hello from photon test server"},
+      {"tls13_chacha", "TLS 1.3", "TLS_CHACHA20_POLY1305_SHA256", "GET /hello", "hello from aperture test server"},
   };
   for (const Case& c : cases) {
     Store st = load(std::string(c.name) + ".pcap");
@@ -54,7 +54,7 @@ int main() {
     assert(f);
     KeyLog keys;
     std::string err;
-    assert(keys.load(std::string(PHOTON_FIXTURES_DIR) + "/" + c.name + ".keys", err));
+    assert(keys.load(std::string(APERTURE_FIXTURES_DIR) + "/" + c.name + ".keys", err));
     TlsDecrypted d = decryptFlow(st, keys, f->id);
     if (!d.decrypted || d.version != c.version || d.cipher != c.cipher) {
       std::cerr << c.name << ": " << d.status << "\n";
@@ -82,22 +82,22 @@ int main() {
     Store st = load("tls13_aes128.pcap");
     KeyLog keys;
     std::string err;
-    keys.load(std::string(PHOTON_FIXTURES_DIR) + "/tls13_aes128.keys", err);
+    keys.load(std::string(APERTURE_FIXTURES_DIR) + "/tls13_aes128.keys", err);
     TlsDecrypted d = decryptFlow(st, keys, tlsFlow(st)->id);
     bool cert = false;
-    for (auto& kv : d.notes) for (auto& l : kv.second) cert |= has(l, "photon.test");
+    for (auto& kv : d.notes) for (auto& l : kv.second) cert |= has(l, "aperture.test");
     assert(cert);
     // two requests in one connection -> two objects, in order
     AppDecoded app = decodeApplication(d.app[0], d.app[1]);
     assert(app.objects.size() == 2 && app.objects[0].url == "/hello" && app.objects[1].url == "/index.html");
-    assert(app.objects[0].filename == "hello.txt" && has(app.objects[1].body, "<h1>Photon</h1>"));
+    assert(app.objects[0].filename == "hello.txt" && has(app.objects[1].body, "<h1>Aperture</h1>"));
   }
 
   {  // HTTP/2 over TLS 1.3: HPACK headers, DATA frames, a POST with credentials
     Store st = load("h2_tls13.pcap");
     KeyLog keys;
     std::string err;
-    keys.load(std::string(PHOTON_FIXTURES_DIR) + "/h2_tls13.keys", err);
+    keys.load(std::string(APERTURE_FIXTURES_DIR) + "/h2_tls13.keys", err);
     TlsDecrypted d = decryptFlow(st, keys, tlsFlow(st)->id);
     assert(d.decrypted);
     AppDecoded app = decodeApplication(d.app[0], d.app[1]);
@@ -122,7 +122,7 @@ int main() {
     Store st = load("h2_tls12.pcap");
     KeyLog keys;
     std::string err;
-    keys.load(std::string(PHOTON_FIXTURES_DIR) + "/h2_tls12.keys", err);
+    keys.load(std::string(APERTURE_FIXTURES_DIR) + "/h2_tls12.keys", err);
     TlsDecrypted d = decryptFlow(st, keys, tlsFlow(st)->id);
     assert(d.decrypted && d.version == "TLS 1.2");
     AppDecoded app = decodeApplication(d.app[0], d.app[1]);
@@ -131,7 +131,7 @@ int main() {
       if (o.url == "/gz") {
         gz = true;
         assert(o.contentEncoding == "gzip" && o.note == "gzip decoded");
-        assert(o.body.size() == 31 * 20 && has(o.body, "compressed photon payload line"));
+        assert(o.body.size() == 33 * 20 && has(o.body, "compressed aperture payload line"));
         assert(o.wireBytes < o.body.size());
       }
     assert(gz);
@@ -141,7 +141,7 @@ int main() {
     Store st = load("http1_post.pcap");
     KeyLog keys;
     std::string err;
-    keys.load(std::string(PHOTON_FIXTURES_DIR) + "/http1_post.keys", err);
+    keys.load(std::string(APERTURE_FIXTURES_DIR) + "/http1_post.keys", err);
     TlsDecrypted d = decryptFlow(st, keys, tlsFlow(st)->id);
     AppDecoded app = decodeApplication(d.app[0], d.app[1]);
     bool basic = false, form = false;

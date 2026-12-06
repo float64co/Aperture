@@ -9,7 +9,7 @@
 #include <string>
 #include <thread>
 
-namespace photon {
+namespace aperture {
 
 class Resolver {
  public:
@@ -30,4 +30,4 @@ class Resolver {
   std::thread th_;
 };
 
-}  // namespace photon
+}  // namespace aperture

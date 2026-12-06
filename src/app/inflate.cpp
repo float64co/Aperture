@@ -3,7 +3,7 @@
 #include <cstdint>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 struct Bits {
@@ -170,4 +170,4 @@ bool zlibDecompress(const std::string& in, std::string& out, std::size_t maxOut)
   return inflateRaw(in.substr(2), out, maxOut);
 }
 
-}  // namespace photon
+}  // namespace aperture

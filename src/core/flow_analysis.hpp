@@ -10,7 +10,7 @@
 #include "core/store.hpp"
 #include "core/tls_decrypt.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct FlowAnalysis {
   std::size_t packetCount = 0;
@@ -43,4 +43,4 @@ class FlowAnalyzer {
   std::map<std::uint32_t, FlowAnalysis> cache_;
 };
 
-}  // namespace photon
+}  // namespace aperture

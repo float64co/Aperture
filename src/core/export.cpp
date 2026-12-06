@@ -6,7 +6,7 @@
 #include <filesystem>
 #include <fstream>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 std::string csvField(const std::string& s) {
@@ -133,4 +133,4 @@ long saveObjects(const std::vector<HttpObject>& objects, const std::string& dir,
   return n;
 }
 
-}  // namespace photon
+}  // namespace aperture

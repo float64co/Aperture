@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 namespace crypto {
 
 using Bytes = std::vector<std::uint8_t>;
@@ -49,4 +49,4 @@ std::string toHex(const std::uint8_t* d, std::size_t n);
 inline std::string toHex(const Bytes& b) { return toHex(b.data(), b.size()); }
 
 }  // namespace crypto
-}  // namespace photon
+}  // namespace aperture

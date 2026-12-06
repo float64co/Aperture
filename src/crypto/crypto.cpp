@@ -5,7 +5,7 @@
 
 #include "crypto/sha_constants.hpp"
 
-namespace photon {
+namespace aperture {
 namespace crypto {
 namespace {
 
@@ -545,4 +545,4 @@ std::string toHex(const u8* d, std::size_t n) {
 }
 
 }  // namespace crypto
-}  // namespace photon
+}  // namespace aperture

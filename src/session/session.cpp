@@ -5,7 +5,7 @@
 #include "bpf/bpf.hpp"
 #include "capture/pcap_file_source.hpp"
 
-namespace photon {
+namespace aperture {
 
 bool Session::start(const SessionOptions& opt, std::string& err) {
   if (!opt.captureFilter.empty()) {
@@ -120,4 +120,4 @@ std::size_t Session::buffered() const {
   return inbox_.size();
 }
 
-}  // namespace photon
+}  // namespace aperture

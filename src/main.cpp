@@ -11,6 +11,7 @@
 #include "capture/capture_source.hpp"
 #include "core/export.hpp"
 #include "core/flow_analysis.hpp"
+#include "core/intel_setup.hpp"
 #include "core/store.hpp"
 #include "filter/filter.hpp"
 #include "session/session.hpp"
@@ -26,7 +27,7 @@ struct Batch {
 
 void usage(const char* argv0) {
   std::fprintf(stderr,
-               "Photon: a terminal packet sniffer\n\n"
+               "Aperture: a terminal packet sniffer\n\n"
                "usage: %s [options]\n"
                "  -i, --interface NAME   capture live on this interface (default: pick from a list)\n"
                "  -r, --read FILE        read a pcap/pcapng file instead of capturing\n"
@@ -43,6 +44,9 @@ void usage(const char* argv0) {
                "      --findings         no UI: print security findings (scans, ARP spoofing, bad certificates, ...) when done\n"
                "      --export FILE      no UI: write the (filtered) packets to FILE (.csv, .json or .txt) when done\n"
                "      --objects DIR      no UI: save downloaded HTTP files into DIR (decrypts with --keylog)\n"
+               "      --blocklist FILE   addresses, domains and JA3 fingerprints to alert on (repeatable; see examples/blocklist.txt)\n"
+               "      --geoip FILE       CSV of cidr,country,asn,org for location lookups and the country: filter\n"
+               "      --allow-countries US,GB   with --geoip: flag traffic with public addresses in any other country\n"
                "  -t, --text             no UI: print one line per packet (with -n COUNT or -s SECONDS to stop)\n"
                "  -N COUNT               in --text mode, stop after COUNT packets\n"
                "  -s SECONDS             in --text mode, stop after SECONDS\n"
@@ -50,69 +54,74 @@ void usage(const char* argv0) {
                "      --theme N          0 default, 1 colorblind-safe, 2 monochrome\n"
                "  -h, --help\n\n"
                "Live capture needs root or CAP_NET_RAW:  sudo %s   or   cmake --build build --target setcap\n"
-               "Filter syntax and examples: examples/README.md   (press ? inside Photon)\n",
+               "Filter syntax and examples: examples/README.md   (press ? inside Aperture)\n",
                argv0, argv0);
 }
 
-int runText(const photon::AppOptions& opt, const std::string& displayFilter, long count, double seconds, const Batch& batch, bool quiet) {
-  photon::SessionOptions so;
+int runText(const aperture::AppOptions& opt, const std::string& displayFilter, long count, double seconds, const Batch& batch, bool quiet) {
+  aperture::SessionOptions so;
   so.iface = opt.iface;
   so.readFile = opt.readFile;
   so.captureFilter = opt.captureFilter;
   so.ringMb = opt.ringMb;
   so.record = opt.record;
   std::string err;
-  photon::Session session;
-  if (!session.start(so, err)) { std::fprintf(stderr, "photon: %s\n", err.c_str()); return 1; }
-  if (!session.note().empty()) std::fprintf(stderr, "photon: %s\n", session.note().c_str());
-  auto filter = photon::Filter::compile(displayFilter, err);
-  if (!filter) { std::fprintf(stderr, "photon: filter: %s\n", err.c_str()); return 1; }
+  aperture::Session session;
+  if (!session.start(so, err)) { std::fprintf(stderr, "aperture: %s\n", err.c_str()); return 1; }
+  if (!session.note().empty()) std::fprintf(stderr, "aperture: %s\n", session.note().c_str());
+  auto filter = aperture::Filter::compile(displayFilter, err);
+  if (!filter) { std::fprintf(stderr, "aperture: filter: %s\n", err.c_str()); return 1; }
 
   const auto start = std::chrono::steady_clock::now();
   long printed = 0, seen = 0;
-  std::unique_ptr<photon::Store> store;
-  if (batch.any()) store = std::make_unique<photon::Store>(opt.maxPackets);
+  std::unique_ptr<aperture::Store> store;
+  if (batch.any()) {
+    store = std::make_unique<aperture::Store>(opt.maxPackets);
+    std::string ierr;
+    if (!aperture::applyIntel(*store, opt.intel, ierr)) { std::fprintf(stderr, "aperture: %s\n", ierr.c_str()); return 2; }
+  }
   int rc = 0;
   auto summary = [&] {
-    std::fprintf(stderr, "photon: %ld packets seen, %ld shown, %llu dropped by the kernel, %llu rejected by the capture filter\n", seen, printed,
+    std::fprintf(stderr, "aperture: %ld packets seen, %ld shown, %llu dropped by the kernel, %llu rejected by the capture filter\n", seen, printed,
                  static_cast<unsigned long long>(session.drops()), static_cast<unsigned long long>(session.rejectedByFilter()));
     if (!store) return;
     std::string berr;
-    if (!displayFilter.empty() && !store->setFilter(displayFilter, berr)) { std::fprintf(stderr, "photon: filter: %s\n", berr.c_str()); rc = 1; return; }
-    photon::FlowAnalyzer analyzer;
-    if (!opt.keylogFile.empty() && !analyzer.loadKeyLog(opt.keylogFile, berr)) { std::fprintf(stderr, "photon: %s\n", berr.c_str()); rc = 1; return; }
+    if (!displayFilter.empty() && !store->setFilter(displayFilter, berr)) { std::fprintf(stderr, "aperture: filter: %s\n", berr.c_str()); rc = 1; return; }
+    aperture::FlowAnalyzer analyzer;
+    (void)0;
+    if (!opt.keylogFile.empty() && !analyzer.loadKeyLog(opt.keylogFile, berr)) { std::fprintf(stderr, "aperture: %s\n", berr.c_str()); rc = 1; return; }
     if (batch.findings) {
       analyzer.pump(*store);  // credentials found inside decrypted TLS become findings too
       std::printf("%zu security finding(s)\n", store->findings().size());
-      std::vector<const photon::Finding*> order;
+      std::vector<const aperture::Finding*> order;
       for (auto& f : store->findings()) order.push_back(&f);
-      std::stable_sort(order.begin(), order.end(), [](const photon::Finding* a, const photon::Finding* b) { return a->severity > b->severity; });
-      for (const photon::Finding* f : order)
-        std::printf("[%s] %s: %s  (packet #%llu%s)\n    %s\n", photon::severityName(f->severity), f->kind.c_str(), f->title.c_str(), static_cast<unsigned long long>(f->packetNo),
+      std::stable_sort(order.begin(), order.end(), [](const aperture::Finding* a, const aperture::Finding* b) { return a->severity > b->severity; });
+      for (const aperture::Finding* f : order)
+        std::printf("[%s] %s: %s  (packet #%llu%s)\n    %s\n", aperture::severityName(f->severity), f->kind.c_str(), f->title.c_str(), static_cast<unsigned long long>(f->packetNo),
                     f->count > 1 ? (", seen " + std::to_string(f->count) + " times").c_str() : "", f->detail.c_str());
     }
     if (!batch.exportPath.empty()) {
-      long n = photon::exportPackets(*store, batch.exportPath, false, berr);
-      if (n < 0) { std::fprintf(stderr, "photon: %s\n", berr.c_str()); rc = 1; }
-      else std::fprintf(stderr, "photon: exported %ld packets to %s\n", n, batch.exportPath.c_str());
+      long n = aperture::exportPackets(*store, batch.exportPath, false, berr);
+      if (n < 0) { std::fprintf(stderr, "aperture: %s\n", berr.c_str()); rc = 1; }
+      else std::fprintf(stderr, "aperture: exported %ld packets to %s\n", n, batch.exportPath.c_str());
     }
     if (!batch.objectsDir.empty()) {
       auto objs = analyzer.allObjects(*store);
       std::uint64_t bytes = 0;
-      long n = photon::saveObjects(objs, batch.objectsDir, berr, &bytes);
-      if (n < 0) { std::fprintf(stderr, "photon: %s\n", berr.c_str()); rc = 1; }
-      else std::fprintf(stderr, "photon: saved %ld HTTP object(s), %llu bytes, into %s\n", n, static_cast<unsigned long long>(bytes), batch.objectsDir.c_str());
+      long n = aperture::saveObjects(objs, batch.objectsDir, berr, &bytes);
+      if (n < 0) { std::fprintf(stderr, "aperture: %s\n", berr.c_str()); rc = 1; }
+      else std::fprintf(stderr, "aperture: saved %ld HTTP object(s), %llu bytes, into %s\n", n, static_cast<unsigned long long>(bytes), batch.objectsDir.c_str());
     }
   };
   std::chrono::system_clock::time_point first{};
   for (;;) {
-    std::vector<photon::DecodedPacket> batch;
+    std::vector<aperture::DecodedPacket> batch;
     session.drain(batch, 1000);
     for (auto& d : batch) {
       ++seen;
       if (seen == 1) first = d.raw.ts;
-      if (store) { photon::RawPacket rp = d.raw; photon::PacketInfo pi = d.info; store->add(std::move(rp), std::move(pi)); }
-      photon::FilterTarget t;
+      if (store) { aperture::RawPacket rp = d.raw; aperture::PacketInfo pi = d.info; store->add(std::move(rp), std::move(pi)); }
+      aperture::FilterTarget t;
       t.info = &d.info;
       t.data = d.raw.data.data();
       t.len = d.raw.data.size();
@@ -121,7 +130,7 @@ int runText(const photon::AppOptions& opt, const std::string& displayFilter, lon
       t.comment = &d.raw.comment;
       if (!filter->matches(t)) continue;
       if (quiet) { ++printed; continue; }
-      const photon::PacketInfo& i = d.info;
+      const aperture::PacketInfo& i = d.info;
       std::string src = i.src, dst = i.dst;
       if (i.hasPorts) { src += ":" + std::to_string(i.sport); dst += ":" + std::to_string(i.dport); }
       ++printed;
@@ -140,7 +149,7 @@ int runText(const photon::AppOptions& opt, const std::string& displayFilter, lon
 }  // namespace
 
 int main(int argc, char** argv) {
-  photon::AppOptions opt;
+  aperture::AppOptions opt;
   bool text = false;
   Batch batch;
   long count = 0;
@@ -148,7 +157,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     auto is = [&](const char* a, const char* b = nullptr) { return !std::strcmp(argv[i], a) || (b && !std::strcmp(argv[i], b)); };
     auto arg = [&]() -> const char* {
-      if (i + 1 >= argc) { std::fprintf(stderr, "photon: %s needs a value\n", argv[i]); std::exit(2); }
+      if (i + 1 >= argc) { std::fprintf(stderr, "aperture: %s needs a value\n", argv[i]); std::exit(2); }
       return argv[++i];
     };
     if (is("-i", "--interface")) opt.iface = arg();
@@ -163,6 +172,9 @@ int main(int argc, char** argv) {
     else if (is("-G")) opt.record.maxSeconds = std::strtod(arg(), nullptr);
     else if (is("-W")) opt.record.maxFiles = static_cast<unsigned>(std::strtoul(arg(), nullptr, 10));
     else if (is("--keylog")) opt.keylogFile = arg();
+    else if (is("--blocklist")) opt.intel.blocklists.push_back(arg());
+    else if (is("--geoip")) opt.intel.geoip = arg();
+    else if (is("--allow-countries")) opt.intel.allowCountries = arg();
     else if (is("--findings")) batch.findings = true;
     else if (is("--export")) batch.exportPath = arg();
     else if (is("--objects")) batch.objectsDir = arg();
@@ -174,17 +186,22 @@ int main(int argc, char** argv) {
     else if (is("-h", "--help")) { usage(argv[0]); return 0; }
     else { usage(argv[0]); return 2; }
   }
-  if (!opt.readFile.empty() && !opt.iface.empty()) { std::fprintf(stderr, "photon: use either -i or -r, not both\n"); return 2; }
+  if (!opt.readFile.empty() && !opt.iface.empty()) { std::fprintf(stderr, "aperture: use either -i or -r, not both\n"); return 2; }
   if (opt.maxPackets < 100) opt.maxPackets = 100;
-  if ((opt.record.maxBytes || opt.record.maxSeconds > 0) && opt.record.path.empty()) { std::fprintf(stderr, "photon: -C/-G need -w FILE\n"); return 2; }
-  if (opt.record.maxFiles && !opt.record.maxBytes && opt.record.maxSeconds <= 0) { std::fprintf(stderr, "photon: -W needs -C or -G\n"); return 2; }
+  if ((opt.record.maxBytes || opt.record.maxSeconds > 0) && opt.record.path.empty()) { std::fprintf(stderr, "aperture: -C/-G need -w FILE\n"); return 2; }
+  if (opt.record.maxFiles && !opt.record.maxBytes && opt.record.maxSeconds <= 0) { std::fprintf(stderr, "aperture: -W needs -C or -G\n"); return 2; }
   if (opt.keylogFile.empty()) if (const char* k = std::getenv("SSLKEYLOGFILE")) opt.keylogFile = k;
 
   // Validate filters up front so typos fail before the screen is taken over.
   for (const std::string* f : {&opt.captureFilter, &opt.displayFilter}) {
     std::string err;
-    if (!photon::Filter::compile(*f, err)) { std::fprintf(stderr, "photon: filter '%s': %s\n", f->c_str(), err.c_str()); return 2; }
+    if (!aperture::Filter::compile(*f, err)) { std::fprintf(stderr, "aperture: filter '%s': %s\n", f->c_str(), err.c_str()); return 2; }
+  }
+  if (opt.intel.any()) {  // fail on a bad file now, not after the screen is taken over
+    aperture::Store probe(100);
+    std::string ierr;
+    if (!aperture::applyIntel(probe, opt.intel, ierr)) { std::fprintf(stderr, "aperture: %s\n", ierr.c_str()); return 2; }
   }
   if (text || batch.any()) return runText(opt, opt.displayFilter, count, seconds, batch, !text);
-  return photon::runApp(opt);
+  return aperture::runApp(opt);
 }

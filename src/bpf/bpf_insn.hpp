@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-namespace photon {
+namespace aperture {
 
 // Binary compatible with struct sock_filter (Linux) and struct bpf_insn (libpcap/Npcap).
 struct BpfInsn {
@@ -10,4 +10,4 @@ struct BpfInsn {
   std::uint32_t k;
 };
 
-}  // namespace photon
+}  // namespace aperture

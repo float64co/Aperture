@@ -15,6 +15,7 @@
 #include "core/store.hpp"
 #include "core/export.hpp"
 #include "core/flow_analysis.hpp"
+#include "core/intel_setup.hpp"
 #include "core/stream.hpp"
 #include "filter/filter.hpp"
 #include "io/pcap_io.hpp"
@@ -24,7 +25,7 @@
 #include "ui/theme.hpp"
 #include "ui/widgets.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using SteadyClock = std::chrono::steady_clock;
@@ -59,7 +60,7 @@ std::string fmtSecs(double s) {
 std::string defaultSaveName() {
   std::time_t t = std::time(nullptr);
   char b[64];
-  std::strftime(b, sizeof b, "photon-%Y%m%d-%H%M%S.pcap", std::localtime(&t));
+  std::strftime(b, sizeof b, "aperture-%Y%m%d-%H%M%S.pcap", std::localtime(&t));
   return b;
 }
 
@@ -86,6 +87,7 @@ struct App {
   std::uint64_t panelNo = 0;
   bool showHex = true, showLegend = true;
   int splitAdj = 0;
+  bool splitFitted = false;  // the lower pane is sized to its contents once, on the first packet
   int listY = 3, listH = 5;  // cached for mouse hit-testing
 
   std::string status;
@@ -193,15 +195,15 @@ struct App {
   void loadPresets() {
     std::vector<std::string> cands;
     if (!opt.presetsPath.empty()) cands.push_back(opt.presetsPath);
-    if (const char* e = std::getenv("PHOTON_PRESETS")) cands.push_back(e);
-    if (const char* h = std::getenv("HOME")) cands.push_back(std::string(h) + "/.config/photon/filters.txt");
+    if (const char* e = std::getenv("APERTURE_PRESETS")) cands.push_back(e);
+    if (const char* h = std::getenv("HOME")) cands.push_back(std::string(h) + "/.config/aperture/filters.txt");
     cands.push_back("examples/filters.txt");
-    cands.push_back("/usr/local/share/photon/examples/filters.txt");
-    cands.push_back("/usr/share/photon/examples/filters.txt");
+    cands.push_back("/usr/local/share/aperture/examples/filters.txt");
+    cands.push_back("/usr/share/aperture/examples/filters.txt");
     for (auto& c : cands) {
       if (!readable(c)) continue;
       std::vector<std::string> errs;
-      presets = photon::loadPresets(c, errs);
+      presets = aperture::loadPresets(c, errs);
       presetsFrom = c;
       if (!errs.empty()) setStatus("presets: " + errs[0], 6);
       return;
@@ -409,6 +411,14 @@ struct App {
                    (learned.empty() ? " (reverse lookup)" : " (from the DNS answer in packet #" + std::to_string(no) + ")"), COLOR_PAIR(kInfo));
       }
     }
+    if (c.info.ipProto >= 0 && store.geo()) {
+      for (bool src : {true, false}) {
+        const std::string& ip = src ? c.info.src : c.info.dst;
+        GeoDb::Info g;
+        if (store.geo()->lookup(ip, g))
+          push(std::string(src ? "Source " : "Dest   ") + ip + " location: " + g.country + (g.asn.empty() ? "" : "  AS" + g.asn) + (g.org.empty() ? "" : "  " + g.org), COLOR_PAIR(kInfo));
+      }
+    }
     if (const Flow* f = store.flow(c.flowId)) {
       push("Flow #" + std::to_string(f->id) + ": " + f->state + ", " + fmtCount(f->totalPackets()) + " packets, " + fmtBytes(f->totalBytes()) +
                ", " + fmtDuration(secsBetween(f->first, f->last)) + (f->expertCount ? ", " + std::to_string(f->expertCount) + " problem(s)" : ""), A_NORMAL);
@@ -502,7 +512,19 @@ struct App {
 
     // layout
     const int avail = std::max(6, LINES - 6);
-    listH = std::clamp(avail * 55 / 100 + splitAdj, 3, std::max(3, avail - 3));
+    const int kHexW = 74;
+    const bool panel = COLS >= kHexW + 32;
+    const int baseListH = avail * 55 / 100;
+    syncSelection();
+    if (const Captured* first = splitFitted ? nullptr : selected()) {
+      std::size_t need = 1 + first->expert.size() + first->info.detail.size();
+      if (showHex) need += 1 + (first->raw.data.size() + 15) / 16;
+      if (panel) need = std::max(need, analysisLines(*first, COLS - kHexW - 3).size());
+      // Only ever shrink the pane: long contents must not crowd out the packet list.
+      splitAdj = std::max(0, avail - 1 - static_cast<int>(need) - baseListH);
+      splitFitted = true;
+    }
+    listH = std::clamp(baseListH + splitAdj, 3, std::max(3, avail - 3));
     const int bodyH = avail - listH;
     listY = 4;
     const int tw = 12;
@@ -521,7 +543,6 @@ struct App {
       attroff(A_BOLD | A_UNDERLINE);
     }
 
-    syncSelection();
     if (sel < top) top = sel;
     if (sel >= top + listH) top = sel - listH + 1;
     top = std::clamp(top, 0, std::max(0, count - listH));
@@ -559,8 +580,6 @@ struct App {
     const int bodyTop = sepY + 1;
     const int bodyRows = bodyH - 1;
     const Captured* c = selected();
-    const int kHexW = 74;
-    const bool panel = COLS >= kHexW + 32;
     const int leftW = panel ? kHexW : COLS - 2;
     if (c && bodyRows > 0) {
       if (c->no != panelNo) { panelNo = c->no; panelScroll = 0; }
@@ -744,7 +763,7 @@ struct App {
       v.push_back({"Security findings (" + std::to_string(order.size()) + "): " + std::to_string(store.findingCount(Severity::High)) + " high", A_BOLD, 0});
       v.push_back({"Heuristics over the captured traffic: hints worth checking, not proof. Enter jumps to the packet.", A_DIM, 0});
       v.push_back({"", 0, 0});
-      if (order.empty()) v.push_back({"Nothing suspicious so far. (Checked: port scans, SYN floods, ARP spoofing, DNS tunneling, certificates, legacy TLS, rogue DHCP, ICMP redirects, cleartext credentials.)", A_NORMAL, 0});
+      if (order.empty()) v.push_back({"Nothing suspicious so far. (Checked: scans and floods, ARP/NDP/DHCP attacks, DNS abuse, beaconing and exfiltration, certificates and TLS quality, cleartext protocols, brute force, and any blocklist/GeoIP you supplied.)", A_NORMAL, 0});
       for (const Finding* f : order) {
         int attr = f->severity == Severity::High ? (COLOR_PAIR(kBad) | A_BOLD) : f->severity == Severity::Medium ? (COLOR_PAIR(kWarn) | A_BOLD)
                    : f->severity == Severity::Low ? COLOR_PAIR(kInfo) : A_DIM;
@@ -788,7 +807,7 @@ struct App {
       };
       std::uint64_t tag = runPager("HTTP objects", build, true, "j/k move   Enter: save   Backspace or q: back");
       if (!tag) break;
-      std::string dir = "photon-objects";
+      std::string dir = "aperture-objects";
       if (!readLine(tag == 1 ? "Save all objects into directory:" : "Save this object into directory:", dir, dirHist) || dir.empty()) continue;
       std::vector<HttpObject> pick;
       if (tag == 1) pick = objs; else pick.push_back(objs[static_cast<std::size_t>(tag - 2)]);
@@ -805,14 +824,14 @@ struct App {
       std::vector<StyledLine> v;
       auto h = [&](const std::string& t) { v.push_back({"", 0, 0}); v.push_back({t, A_BOLD | A_UNDERLINE, 0}); };
       auto l = [&](const std::string& t) { v.push_back({t, A_NORMAL, 0}); };
-      v.push_back({"Photon", A_BOLD, 0});
+      v.push_back({"Aperture", A_BOLD, 0});
       v.push_back({"A terminal packet sniffer", A_NORMAL, 0});
       v.push_back({"", 0, 0});
       v.push_back({"by Float64", COLOR_PAIR(kInfo) | A_BOLD, 0});
       v.push_back({"C++17 / ncurses    capture: " + (session.describe().empty() ? std::string("none") : session.describe()), A_DIM, 0});
       if (!session.note().empty()) v.push_back({session.note(), A_DIM, 0});
       h("Moving around");
-      l("  F10 or click the bar   menus (arrows, Enter, Esc; or click an item)     click the filter bar: edit the filter     click \"Float64 Photon\": this help");
+      l("  F10 or click the bar   menus (arrows, Enter, Esc; or click an item)     click the filter bar: edit the filter     click \"Float64 Aperture\": this help");
       l("  j k / arrows / PgUp PgDn   move        g  first packet        G  last packet and follow new ones");
       l("  space                      pause (packets keep buffering)       mouse: click, wheel, double-click for detail");
       l("  Tab                        flows view (top row / a = back to all packets)   s  statistics   c  cleartext credentials   ?  this help   q  quit");
@@ -829,7 +848,7 @@ struct App {
       l("  r  time column: clock / since start / since previous       d  host names: off / from DNS in capture / + reverse lookups");
       l("  L  colour legend (on by default)     T  theme (" + std::string(themeName(0)) + ", " + themeName(1) + ", " + themeName(2) + ")");
       h("Saving");
-      l("  w  save the shown packets (.pcap, or .pcapng to keep comments)     W  save only marked packets      (open again with  photon -r FILE)");
+      l("  w  save the shown packets (.pcap, or .pcapng to keep comments)     W  save only marked packets      (open again with  aperture -r FILE)");
       h("Filter language (case-insensitive)");
       l("  protocols   tcp udp icmp icmpv6 arp ip ipv6 dns mdns http http2 tls quic ssh irc dhcp ntp smb mqtt ftp pop3 smtp imap telnet ssdp");
       l("  addresses   host A  src host A  dst host A (IPs or learned names)    net 10.0.0.0/8    mac aa:bb:..");
@@ -1070,7 +1089,7 @@ struct App {
   }
 
   void exportShown() {
-    std::string name = "photon-export.csv";
+    std::string name = "aperture-export.csv";
     if (!readLine("Export shown packets to (.csv, .json or .txt):", name, exportHist) || name.empty()) return;
     std::string err;
     long n = exportPackets(store, name, false, err);
@@ -1097,7 +1116,7 @@ struct App {
     }
     std::time_t t = std::time(nullptr);
     char b[64];
-    std::strftime(b, sizeof b, "photon-live-%Y%m%d-%H%M%S.pcapng", std::localtime(&t));
+    std::strftime(b, sizeof b, "aperture-live-%Y%m%d-%H%M%S.pcapng", std::localtime(&t));
     std::string name = b;
     if (!readLine("Record new packets to (.pcap or .pcapng):", name, recHist) || name.empty()) return;
     RecorderOptions ro;
@@ -1172,13 +1191,13 @@ struct App {
       case 'T': theme = (theme + 1) % themeCount(); applyTheme(theme); setStatus(std::string("theme: ") + themeName(theme), 2); break;
       case 'w': savePackets(false); break;
       case 'W': savePackets(true); break;
-      case '+': case '=': case '>': splitAdj = std::min(splitAdj + 2, 40); break;
-      case '-': case '_': case '<': splitAdj = std::max(splitAdj - 2, -40); break;
+      case '+': case '=': case '>': splitAdj = std::min(splitAdj + 2, 500); break;
+      case '-': case '_': case '<': splitAdj = std::max(splitAdj - 2, -500); break;
 #ifdef KEY_SF
-      case KEY_SF: splitAdj = std::min(splitAdj + 2, 40); break;   // Shift+Down: bigger packet list
+      case KEY_SF: splitAdj = std::min(splitAdj + 2, 500); break;   // Shift+Down: bigger packet list
 #endif
 #ifdef KEY_SR
-      case KEY_SR: splitAdj = std::max(splitAdj - 2, -40); break;  // Shift+Up: smaller packet list
+      case KEY_SR: splitAdj = std::max(splitAdj - 2, -500); break;  // Shift+Up: smaller packet list
 #endif
       case ']': panelScroll += 3; break;
       case '[': panelScroll = std::max(0, panelScroll - 3); break;
@@ -1264,11 +1283,15 @@ struct App {
     std::string err;
     if (!session.start(so, err)) {
       endwin();
-      std::fprintf(stderr, "photon: %s\n", err.c_str());
+      std::fprintf(stderr, "aperture: %s\n", err.c_str());
       return 1;
     }
     store.setReverseLookup([this](const std::string& ip) { return resolver.lookup(ip); });
     buildMenus();
+    if (opt.intel.any()) {
+      std::string ierr;
+      if (!applyIntel(store, opt.intel, ierr)) setStatus(ierr, 8);
+    }
     if (!opt.keylogFile.empty()) {
       std::string kerr;
       if (analyzer.loadKeyLog(opt.keylogFile, kerr)) setStatus("TLS key log: " + std::to_string(analyzer.keyLog().sessions()) + " sessions from " + opt.keylogFile, 6);
@@ -1299,4 +1322,4 @@ int runApp(const AppOptions& opt) {
   return app.run();
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -7,7 +7,7 @@
 
 #include "io/pcap_io.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct RecorderOptions {
   std::string path;            // "capture.pcap" or "capture.pcapng" (the extension picks the format)
@@ -43,4 +43,4 @@ class Recorder {
   std::chrono::system_clock::time_point fileStart_{};
 };
 
-}  // namespace photon
+}  // namespace aperture

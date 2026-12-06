@@ -10,7 +10,7 @@
 #include "io/pcap_io.hpp"
 #include "sample_traffic.hpp"
 
-using namespace photon;
+using namespace aperture;
 namespace fs = std::filesystem;
 
 static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
@@ -25,7 +25,7 @@ static void loadPcap(Store& st, const std::string& path) {
 }
 
 int main() {
-  const std::string tmp = std::string(PHOTON_TMP_DIR) + "/export-test";
+  const std::string tmp = std::string(APERTURE_TMP_DIR) + "/export-test";
   fs::remove_all(tmp);
   fs::create_directories(tmp);
 
@@ -120,19 +120,19 @@ int main() {
   // ---- objects from the real recorded sessions, decrypted: chunked transfer + gzip + HTTP/2
   {
     Store s2;
-    loadPcap(s2, std::string(PHOTON_FIXTURES_DIR) + "/h2_tls12.pcap");
+    loadPcap(s2, std::string(APERTURE_FIXTURES_DIR) + "/h2_tls12.pcap");
     FlowAnalyzer fa;
-    assert(fa.loadKeyLog(std::string(PHOTON_FIXTURES_DIR) + "/h2_tls12.keys", err));
+    assert(fa.loadKeyLog(std::string(APERTURE_FIXTURES_DIR) + "/h2_tls12.keys", err));
     auto objs = fa.allObjects(s2);
     assert(objs.size() == 2);
     bool gz = false;
-    for (auto& o : objs) gz |= o.url == "/gz" && o.body.size() == 620 && o.note == "gzip decoded";
+    for (auto& o : objs) gz |= o.url == "/gz" && o.body.size() == 660 && o.note == "gzip decoded";
     assert(gz);
     // credentials inside TLS reach the credential list
     Store s3;
-    loadPcap(s3, std::string(PHOTON_FIXTURES_DIR) + "/http1_post.pcap");
+    loadPcap(s3, std::string(APERTURE_FIXTURES_DIR) + "/http1_post.pcap");
     FlowAnalyzer fb;
-    assert(fb.loadKeyLog(std::string(PHOTON_FIXTURES_DIR) + "/http1_post.keys", err));
+    assert(fb.loadKeyLog(std::string(APERTURE_FIXTURES_DIR) + "/http1_post.keys", err));
     assert(s3.credentials().empty());
     assert(fb.pump(s3) && s3.credentials().size() >= 2);
     bool basic = false;

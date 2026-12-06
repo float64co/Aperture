@@ -6,7 +6,7 @@
 #include <sstream>
 #include <string>
 
-namespace photon {
+namespace aperture {
 namespace fmt {
 
 using u8 = std::uint8_t;
@@ -96,4 +96,4 @@ inline std::string urlDecode(const std::string& in) {
 }
 
 }  // namespace fmt
-}  // namespace photon
+}  // namespace aperture

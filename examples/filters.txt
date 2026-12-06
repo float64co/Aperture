@@ -1,5 +1,5 @@
-# Photon display filters. One per line:  name: expression
-# Load them with:  photon --presets examples/filters.txt     (then press P)
+# Aperture display filters. One per line:  name: expression
+# Load them with:  aperture --presets examples/filters.txt     (then press P)
 # Full syntax: see examples/README.md
 
 # ---- Web -------------------------------------------------------------------
@@ -75,6 +75,8 @@ Everything except DNS and TLS:  not (dns or tls)
 # ---- QUIC, server names and your own notes ------------------------------------------
 QUIC with a readable server name: quic and name .
 Any packet with a TLS/QUIC name:  name .
+Traffic with one country (needs --geoip): country US
+Traffic with one network (needs --geoip):  asn 15169
 Packets I commented on:           comment
 Comments mentioning DNS:          comment "dns"
 

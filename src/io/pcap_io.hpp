@@ -8,7 +8,7 @@
 
 #include "capture/capture_source.hpp"
 
-namespace photon {
+namespace aperture {
 
 class PcapReader {
  public:
@@ -78,4 +78,4 @@ class AnyWriter {
   PcapWriter pcap_;
 };
 
-}  // namespace photon
+}  // namespace aperture

@@ -4,7 +4,7 @@
 
 #include "app/hpack_tables.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 // Binary decoding tree built once from the RFC's code table.
@@ -147,4 +147,4 @@ bool HpackDecoder::decode(const std::uint8_t* d, std::size_t n, std::vector<Head
   return true;
 }
 
-}  // namespace photon
+}  // namespace aperture

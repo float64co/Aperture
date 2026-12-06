@@ -9,7 +9,7 @@
 #include "parse/analyze.hpp"
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using u8 = std::uint8_t;
@@ -90,13 +90,36 @@ void requestCreds(const std::vector<Header>& hdr, const std::string& path, const
     else if (l.rfind("bearer ", 0) == 0) tmp.credentials.push_back({"HTTP bearer token", a->substr(7, 60)});
   }
   std::size_t q = path.find('?');
-  if (q != std::string::npos) scanFormCredentials(path.substr(q + 1), tmp);
+  std::size_t fromUrl = 0;
+  if (q != std::string::npos) { scanFormCredentials(path.substr(q + 1), tmp); fromUrl = tmp.credentials.size(); }
   const std::string* ct = find(hdr, "content-type");
   if (!body.empty() && (!ct || lower(*ct).find("urlencoded") != std::string::npos)) scanFormCredentials(body.substr(0, 4096), tmp);
-  for (auto& c : tmp.credentials) {
-    out.creds.push_back({no, c.kind, c.detail});
+  // The Authorization header (if any) was added first, then the query-string secrets, then form-body secrets.
+  const bool hasAuth = find(hdr, "authorization") && !tmp.credentials.empty() && (tmp.credentials[0].kind == "HTTP Basic auth" || tmp.credentials[0].kind == "HTTP bearer token");
+  for (std::size_t idx = 0; idx < tmp.credentials.size(); ++idx) {
+    const auto& c = tmp.credentials[idx];
+    bool inUrl = fromUrl != 0 && idx < fromUrl && !(hasAuth && idx == 0);
+    out.creds.push_back({no, c.kind, c.detail, inUrl});
     out.notes[no].push_back(credNote(c.kind, c.detail));
   }
+}
+
+// Set-Cookie: name=value; Path=/; Secure; HttpOnly
+void noteCookie(const std::string& header, const std::string& host, std::uint64_t no, AppDecoded& out) {
+  FoundCookie c;
+  c.no = no;
+  c.host = host;
+  std::size_t semi = header.find(';');
+  std::string first = header.substr(0, semi);
+  c.name = trim(first.substr(0, first.find('=')));
+  while (semi != std::string::npos) {
+    std::size_t next = header.find(';', semi + 1);
+    std::string attr = lower(trim(header.substr(semi + 1, next == std::string::npos ? std::string::npos : next - semi - 1)));
+    if (attr == "secure") c.secure = true;
+    if (attr == "httponly") c.httpOnly = true;
+    semi = next;
+  }
+  if (!c.name.empty()) out.cookies.push_back(c);
 }
 
 // ---- HTTP/1.x -----------------------------------------------------------------------------------
@@ -223,6 +246,7 @@ void decodeHttp1(const DirData& client, const DirData& server, std::uint32_t, Ap
     if (s.status.size() && s.status[0] == '1') { out.notes[no].push_back("HTTP response: " + s.status + " " + s.reason); continue; }
     const std::string* ct = find(s.headers, "content-type");
     const std::string* ce = find(s.headers, "content-encoding");
+    for (auto& h : s.headers) if (h.first == "set-cookie") noteCookie(h.second, ri < reqs.size() ? (find(reqs[ri].headers, "host") ? *find(reqs[ri].headers, "host") : "") : "", no, out);
     out.notes[no].push_back("HTTP response: " + s.status + " " + s.reason + (ct ? "   " + *ct : "") + "   " + std::to_string(s.body.size()) + " body bytes" +
                             (s.complete ? "" : " (incomplete)"));
     HttpObject o;
@@ -394,6 +418,7 @@ void decodeHttp2(const DirData& client, const DirData& server, AppDecoded& out) 
     o.method = method ? *method : "";
     o.url = path ? *path : "";
     o.host = auth ? *auth : "";
+    for (auto& h : s.resp) if (h.first == "set-cookie") noteCookie(h.second, o.host, s.respNo, out);
     if (const std::string* st = find(s.resp, ":status")) o.status = *st;
     if (const std::string* ct = find(s.resp, "content-type")) o.contentType = *ct;
     if (const std::string* ce = find(s.resp, "content-encoding")) o.contentEncoding = *ce;
@@ -422,4 +447,4 @@ AppDecoded decodeApplication(const DirData& client, const DirData& server) {
 
 std::string objectFileName(const HttpObject& o) { return o.filename.empty() ? "object" : o.filename; }
 
-}  // namespace photon
+}  // namespace aperture

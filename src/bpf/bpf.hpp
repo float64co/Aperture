@@ -8,7 +8,7 @@
 #include "bpf/bpf_insn.hpp"
 #include "filter/filter.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct BpfProgram {
   std::vector<BpfInsn> insns;  // empty = accept everything
@@ -20,4 +20,4 @@ struct BpfProgram {
 // Frames are assumed to start at the Ethernet header. VLAN-tagged frames are not matched by IP terms.
 bool compileBpf(const Filter& f, BpfProgram& out, std::string& err);
 
-}  // namespace photon
+}  // namespace aperture

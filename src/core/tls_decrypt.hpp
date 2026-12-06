@@ -9,7 +9,7 @@
 #include "core/store.hpp"
 #include "crypto/crypto.hpp"
 
-namespace photon {
+namespace aperture {
 
 class KeyLog {
  public:
@@ -52,4 +52,4 @@ TlsDecrypted decryptFlow(const Store& store, const KeyLog& keys, std::uint32_t f
 // Same, from two already-reassembled directions (dir 0 = flow initiator). Exposed for tests.
 TlsDecrypted decryptStreams(const DirData dir[2], const KeyLog& keys);
 
-}  // namespace photon
+}  // namespace aperture

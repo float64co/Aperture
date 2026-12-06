@@ -5,14 +5,14 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
-#define PHOTON_HAVE_GETNAMEINFO 1
+#define APERTURE_HAVE_GETNAMEINFO 1
 #endif
 
-namespace photon {
+namespace aperture {
 namespace {
 
 std::string reverse(const std::string& ip) {
-#ifdef PHOTON_HAVE_GETNAMEINFO
+#ifdef APERTURE_HAVE_GETNAMEINFO
   char host[256];
   sockaddr_in a4{};
   sockaddr_in6 a6{};
@@ -71,4 +71,4 @@ void Resolver::run() {
   }
 }
 
-}  // namespace photon
+}  // namespace aperture

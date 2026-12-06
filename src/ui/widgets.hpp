@@ -5,7 +5,7 @@
 #include <string>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 struct StyledLine {
   std::string text;
@@ -18,7 +18,7 @@ std::string fmtCount(std::uint64_t v);                        // 1,234,567
 std::string fmtBytes(std::uint64_t v);                        // 1.2 MB
 std::string fmtDuration(double seconds);                      // 1m 05s
 
-// Row 0: " Float64 " (white on black) + " Photon" (+ optional breadcrumb), blue on white to the right edge.
+// Row 0: " Float64 " (white on black) + " Aperture" (+ optional breadcrumb), blue on white to the right edge.
 void drawTitleBar(const std::string& crumb = "");
 
 // Scrollable full-screen text view. Rebuilt on resize. Returns the `tag` of the line Enter was pressed on, else 0.
@@ -36,4 +36,4 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
 int pickList(const std::string& title, std::vector<std::string> items, int initial,
              const std::function<bool(std::vector<std::string>&)>& refresh = nullptr);
 
-}  // namespace photon
+}  // namespace aperture

@@ -3,7 +3,7 @@
 
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 enum Pair {
   kBrand = 1,  // white on black: the "Float64" tag
@@ -24,4 +24,4 @@ void applyTheme(int index);  // (re)initialises colour pairs; call after start_c
 int catAttr(Cat c);          // curses attribute for a category in the active theme
 inline int rowAttr(const PacketInfo& i) { return catAttr(categorize(i)); }
 
-}  // namespace photon
+}  // namespace aperture

@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cctype>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 bool icontains(const std::string& hay, const std::string& needle) {
@@ -28,6 +28,10 @@ FilterTarget Store::target(const Captured& c) const {
   t.expert = &c.expert;
   t.comment = &c.raw.comment;
   t.nameOf = [this](const std::string& ip) { return nameFor(ip); };
+  if (geo_) {
+    t.countryOf = [this](const std::string& ip) { GeoDb::Info g; return geo_->lookup(ip, g) ? g.country : std::string(); };
+    t.asnOf = [this](const std::string& ip) { GeoDb::Info g; return geo_->lookup(ip, g) ? g.asn : std::string(); };
+  }
   return t;
 }
 
@@ -58,7 +62,7 @@ void Store::add(RawPacket&& raw, PacketInfo&& info) {
   updateStats(c);
 
   pkts_.push_back(std::move(c));
-  findings_.observe(pkts_.back());
+  findings_.observe(pkts_.back(), flows_);
   if (pkts_.size() > max_) {
     pkts_.pop_front();
     std::uint64_t first = pkts_.front().no;
@@ -306,4 +310,4 @@ int Store::findText(const std::string& needle, int from, int dir) const {
   return -1;
 }
 
-}  // namespace photon
+}  // namespace aperture

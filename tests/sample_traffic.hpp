@@ -1,5 +1,5 @@
 #pragma once
-// A scripted capture that exercises most of Photon: used by tools/mksample (examples/sample.pcap)
+// A scripted capture that exercises most of Aperture: used by tools/mksample (examples/sample.pcap)
 // and by the tests, so the shipped sample and the tests can never drift apart.
 #include <string>
 #include <utility>
@@ -11,7 +11,7 @@ namespace sample {
 
 using pb::Bytes;
 using pb::bytes;
-struct Frame { double t; Bytes data; };
+struct Frame { double t; Bytes data; std::uint32_t wire = 0; };  // wire > 0: original length (a truncated capture)
 
 inline std::vector<Frame> traffic() {
   std::vector<Frame> v;
@@ -41,7 +41,7 @@ inline std::vector<Frame> traffic() {
   add(0.421, pb::tcp4(web, me, 80, 50001, 0x12, s, c + 1, {}, 65535, 56));
   add(0.422, pb::tcp4(me, web, 50001, 80, 0x10, c + 1, s + 1));
   Bytes get = bytes("GET /private/report.html?user=alice&password=hunter2 HTTP/1.1\r\nHost: example.com\r\n"
-                    "User-Agent: photon-sample/1.0\r\nAuthorization: Basic YWxpY2U6aHVudGVyMg==\r\n\r\n");
+                    "User-Agent: aperture-sample/1.0\r\nAuthorization: Basic YWxpY2U6aHVudGVyMg==\r\n\r\n");
   add(0.430, pb::tcp4(me, web, 50001, 80, 0x18, c + 1, s + 1, get));
   std::uint32_t cNext = c + 1 + std::uint32_t(get.size());
   add(0.451, pb::tcp4(web, me, 80, 50001, 0x10, s + 1, cNext, {}, 65535, 56));
@@ -62,10 +62,10 @@ inline std::vector<Frame> traffic() {
   // IRC session (captured midstream), including a server password and NickServ login
   const std::string irc = "10.1.1.5";
   c = 7000; s = 9000;
-  Bytes i1 = bytes("PASS serverpass\r\nNICK alice\r\nUSER alice 0 * :Alice\r\nJOIN #photon\r\n");
-  Bytes i2 = bytes(":irc.example.net 001 alice :Welcome to the network alice\r\n:irc.example.net 353 alice = #photon :alice bob\r\n");
-  Bytes i3 = bytes(":bob!bob@host PRIVMSG #photon :hello alice, welcome\r\n");
-  Bytes i4 = bytes("PRIVMSG NickServ :IDENTIFY s3cret\r\nPRIVMSG #photon :thanks bob\r\n");
+  Bytes i1 = bytes("PASS serverpass\r\nNICK alice\r\nUSER alice 0 * :Alice\r\nJOIN #aperture\r\n");
+  Bytes i2 = bytes(":irc.example.net 001 alice :Welcome to the network alice\r\n:irc.example.net 353 alice = #aperture :alice bob\r\n");
+  Bytes i3 = bytes(":bob!bob@host PRIVMSG #aperture :hello alice, welcome\r\n");
+  Bytes i4 = bytes("PRIVMSG NickServ :IDENTIFY s3cret\r\nPRIVMSG #aperture :thanks bob\r\n");
   add(1.000, pb::tcp4(me, irc, 50002, 6667, 0x18, c, s, i1));
   add(1.020, pb::tcp4(irc, me, 6667, 50002, 0x18, s, c + std::uint32_t(i1.size()), i2));
   add(1.100, pb::tcp4(irc, me, 6667, 50002, 0x18, s + std::uint32_t(i2.size()), c + std::uint32_t(i1.size()), i3));
@@ -142,6 +142,105 @@ inline std::vector<Frame> suspicious() {
   // ICMP redirect and a cleartext login
   add(7.0, pb::icmp4("192.168.1.99", victim, 5, 1, pb::bytes("redirect")));
   add(7.1, pb::tcp4(victim, "10.1.1.6", 50200, 21, 0x18, 1, 1, pb::bytes("PASS hunter2\r\n")));
+
+  // ---- second wave: each scenario lives in its own time range so the detectors' windows never overlap ----
+  auto wire = [&](double t, Bytes b, std::uint32_t w) { v.push_back({t, std::move(b), w}); };
+  const std::string me = "192.168.1.10";
+  auto handshake = [&](double t, const std::string& c, unsigned cp, const std::string& s, unsigned sp, std::uint32_t seq = 1000) {
+    add(t, pb::tcp4(c, s, cp, sp, 0x02, seq, 0));
+    add(t + 0.001, pb::tcp4(s, c, sp, cp, 0x12, 5000, seq + 1));
+    add(t + 0.002, pb::tcp4(c, s, cp, sp, 0x10, seq + 1, 5001));
+  };
+
+  // Cleartext protocols and plain-HTTP risks (banners only, no credentials)
+  add(100.0, pb::tcp4(me, "10.2.2.2", 50300, 23, 0x18, 1, 1, pb::bytes("login: ")));
+  add(100.1, pb::tcp4("10.2.2.3", me, 110, 50301, 0x18, 1, 1, pb::bytes("+OK POP3 server ready\r\n")));
+  add(100.2, pb::tcp4("10.2.2.6", me, 143, 50303, 0x18, 1, 1, pb::bytes("* OK IMAP4 ready\r\n")));
+  add(100.3, pb::tcp4(me, "10.2.2.4", 50302, 80, 0x18, 1, 1, pb::bytes("GET /wp-login.php HTTP/1.1\r\nHost: shop.test\r\nCookie: theme=dark; sessionid=abc123\r\n\r\n")));
+  add(100.4, pb::tcp4("10.2.2.4", me, 80, 50302, 0x18, 1, 1, pb::bytes("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<form><input type=\"password\" name=\"p\"></form>")));
+
+  // Wide fan-out: one host, 120 destinations, new flow each
+  for (unsigned k = 0; k < 120; ++k) add(110.0 + 0.2 * k, pb::udp4("192.168.1.60", "10.50.0." + std::to_string(k % 250 + 1), 40000, 9999, pb::bytes("ping")));
+
+  // Unanswered connection attempts (a later TCP packet triggers the periodic check)
+  for (unsigned k = 0; k < 12; ++k) add(140.0 + 0.1 * k, pb::tcp4("192.168.1.61", "10.60.0." + std::to_string(k + 1), 41000 + k, 8080, 0x02, 100 + k, 0));
+  add(150.0, pb::tcp4("192.168.1.64", "10.60.9.9", 41100, 8080, 0x02, 5, 0));
+  // Refused connections: every SYN answered with RST/ACK
+  for (unsigned k = 0; k < 12; ++k) {
+    add(160.0 + 0.1 * k, pb::tcp4("192.168.1.62", "10.61.0." + std::to_string(k + 1), 42000 + k, 81, 0x02, 100 + k, 0));
+    add(160.05 + 0.1 * k, pb::tcp4("10.61.0." + std::to_string(k + 1), "192.168.1.62", 81, 42000 + k, 0x14, 0, 101 + k));
+  }
+  // Many resets sent by one host
+  for (unsigned k = 0; k < 25; ++k) add(170.0 + 0.05 * k, pb::tcp4("192.168.1.63", "10.62.0.1", 43000 + k, 443, 0x04, 7, 0));
+  // Heavy retransmission: the same segment sent again and again
+  handshake(180.0, "192.168.1.65", 44000, "10.63.0.1", 5000);
+  for (unsigned k = 0; k < 20; ++k) add(181.0 + 0.05 * k, pb::tcp4("192.168.1.65", "10.63.0.1", 44000, 5000, 0x18, 1001, 5001, pb::bytes("retry me")));
+
+  // Impossible source, mixed TTLs, duplicate IP
+  add(200.0, pb::udp4("127.0.0.5", me, 5000, 5001, pb::bytes("spoofed")));
+  for (unsigned k = 0; k < 6; ++k) add(201.0 + 0.1 * k, pb::tcp4("10.70.0.1", me, 5555, 6666, 0x10, 10 + k, 10, {}, 64240, 52));
+  for (unsigned k = 0; k < 6; ++k) add(202.0 + 0.1 * k, pb::tcp4("10.70.0.1", me, 5555, 6666, 0x10, 20 + k, 10, {}, 64240, 118));
+  for (unsigned k = 0; k < 4; ++k) add(203.0 + 0.1 * k, pb::withMac(pb::udp4("192.168.1.77", me, 6000, 6001, pb::bytes("who am i")), 5));
+  for (unsigned k = 0; k < 4; ++k) add(204.0 + 0.1 * k, pb::withMac(pb::udp4("192.168.1.77", me, 6000, 6001, pb::bytes("who am i")), 6));
+
+  // DNS: NXDOMAIN storm, rebinding (public then private answer), and sheer volume
+  for (unsigned k = 0; k < 25; ++k) add(210.0 + 0.5 * k, pb::udp4("192.168.1.1", "192.168.1.20", 53, 40000 + k, pb::dnsResponse(k, "rand" + std::to_string(k * 7919) + ".example.net", 3)));
+  add(230.0, pb::udp4("192.168.1.1", me, 53, 41000, pb::dnsAnswerA(1, "rebind.example.org", "93.184.216.34")));
+  add(232.0, pb::udp4("192.168.1.1", me, 53, 41001, pb::dnsAnswerA(2, "rebind.example.org", "192.168.1.5")));
+  for (unsigned k = 0; k < 4; ++k) wire(240.0 + k, pb::udp4("192.168.1.30", "192.168.1.1", 46000 + k, 53, pb::dnsQuery(300 + k, "bulk" + std::to_string(k) + ".example.com")), 100000);
+
+  // TLS quality: legacy-only client, no SNI, certificate for the wrong name, a very long-lived certificate
+  add(250.0, pb::tcp4(me, "203.0.113.50", 50500, 443, 0x18, 1, 1, pb::tlsClientHelloEx("legacy.example", {0x000a, 0x0005, 0x002f})));
+  add(250.1, pb::tcp4(me, "203.0.113.51", 50501, 443, 0x18, 1, 1, pb::tlsClientHelloEx("", {0x1301, 0xc02f})));
+  add(250.2, pb::tcp4(me, "203.0.113.52", 50502, 443, 0x18, 1, 1, pb::tlsClientHello("wanted.example")));
+  add(250.3, pb::tcp4("203.0.113.52", me, 443, 50502, 0x18, 1, 1, pb::tlsCertificate("Real CA", "260101000000", "261201000000", "other.example")));
+  add(250.4, pb::tcp4(me, "203.0.113.53", 50503, 443, 0x18, 1, 1, pb::tlsClientHello("long.example")));
+  add(250.5, pb::tcp4("203.0.113.53", me, 443, 50503, 0x18, 1, 1, pb::tlsCertificate("Big CA", "200101000000", "300101000000", "long.example")));
+
+  // Beaconing: a handshake to the same external address every 30 s, with a little jitter
+  for (unsigned k = 0; k < 10; ++k) handshake(260.0 + 30.0 * k + (k % 3) * 0.4, "192.168.1.40", 47000 + k, "198.51.100.7", 8443, 2000 + k);
+
+  // Exfiltration: a big one-way upload (long packets modelled by their on-the-wire length), and a chatty ICMP tunnel
+  handshake(540.0, "192.168.1.41", 48000, "203.0.113.99", 443, 3000);
+  for (unsigned k = 0; k < 4; ++k) wire(541.0 + k, pb::tcp4("192.168.1.41", "203.0.113.99", 48000, 443, 0x18, 3001 + k * 100, 5001, pb::Bytes(100, 'x')), 2u << 20);
+  for (unsigned k = 0; k < 6; ++k) {
+    pb::Bytes junk(400);
+    for (std::size_t j = 0; j < junk.size(); ++j) junk[j] = static_cast<std::uint8_t>((j * 131 + k * 17 + j * j * 7) & 0xff);
+    add(550.0 + 0.5 * k, pb::icmp4("192.168.1.42", "203.0.113.77", 8, 0, junk));
+  }
+
+  // IPv6 link attacks and ARP flooding
+  const pb::Bytes ll1 = pb::addr6("fe80:0:0:0:0:0:0:1"), ll2 = pb::addr6("fe80:0:0:0:0:0:0:2"), allNodes = pb::addr6("ff02:0:0:0:0:0:0:1");
+  add(560.0, pb::icmp6(ll1, allNodes, 134, pb::Bytes{64, 0, 7, 8}, pb::Bytes(8, 0)));
+  add(560.5, pb::icmp6(ll2, allNodes, 134, pb::Bytes{64, 0, 7, 8}, pb::Bytes(8, 0)));
+  const pb::Bytes target = pb::addr6("2001:db8:0:0:0:0:0:10");
+  add(561.0, pb::withMac(pb::icmp6(ll1, allNodes, 136, pb::Bytes{0x20, 0, 0, 0}, target), 7));
+  add(561.5, pb::withMac(pb::icmp6(ll2, allNodes, 136, pb::Bytes{0x20, 0, 0, 0}, target), 8));
+  for (unsigned k = 0; k < 35; ++k) add(570.0 + 0.1 * k, pb::arpFrom(1, "192.168.1.90", 9, "192.168.1." + std::to_string(100 + k)));
+  for (unsigned k = 0; k < 120; ++k) add(580.0 + 0.025 * k, pb::arpFrom(1, "192.168.1.91", 10, "192.168.1.2"));
+
+  // Protocols on ports that belong to something else
+  add(600.0, pb::tcp4(me, "10.3.3.3", 50700, 443, 0x18, 1, 1, pb::bytes("SSH-2.0-OpenSSH_9.0\r\n")));
+  add(600.1, pb::tcp4(me, "10.3.3.4", 50701, 443, 0x18, 1, 1, pb::bytes("GET / HTTP/1.1\r\nHost: x\r\n\r\n")));
+  add(600.2, pb::tcp4(me, "10.3.3.5", 50702, 443, 0x18, 1, 1, pb::bytes("NICK bot\r\nUSER bot 0 * :bot\r\n")));
+
+  // Brute force: ten FTP login failures, and twelve short SSH sessions
+  for (unsigned k = 0; k < 10; ++k) add(610.0 + 0.5 * k, pb::tcp4("10.4.4.4", "192.168.1.50", 21, 49000, 0x18, 100 + k * 25, 1, pb::bytes("530 Login incorrect.\r\n")));
+  for (unsigned k = 0; k < 12; ++k) {
+    const double t0 = 620.0 + 2.0 * k;
+    const unsigned cp = 49100 + k;
+    handshake(t0, "192.168.1.51", cp, "10.4.4.5", 22, 100);
+    add(t0 + 0.01, pb::tcp4("192.168.1.51", "10.4.4.5", cp, 22, 0x18, 101, 5001, pb::bytes("SSH-2.0-libssh\r\n")));
+    add(t0 + 0.02, pb::tcp4("10.4.4.5", "192.168.1.51", 22, cp, 0x18, 5001, 117, pb::bytes("SSH-2.0-OpenSSH_9.0\r\n")));
+    add(t0 + 0.03, pb::tcp4("192.168.1.51", "10.4.4.5", cp, 22, 0x11, 117, 5022));
+    add(t0 + 0.04, pb::tcp4("10.4.4.5", "192.168.1.51", 22, cp, 0x11, 5022, 118));
+  }
+
+  // A flow that goes quiet for 11 minutes, wakes up, and is still open an hour after it began
+  handshake(700.0, "192.168.1.52", 49500, "10.5.5.5", 7000, 100);
+  for (unsigned k = 0; k < 3; ++k) add(701.0 + k, pb::tcp4("192.168.1.52", "10.5.5.5", 49500, 7000, 0x18, 101 + k * 4, 5001, pb::bytes("data")));
+  add(1400.0, pb::tcp4("192.168.1.52", "10.5.5.5", 49500, 7000, 0x18, 113, 5001, pb::bytes("wake")));
+  add(4400.0, pb::tcp4("192.168.1.52", "10.5.5.5", 49500, 7000, 0x18, 117, 5001, pb::bytes("still here")));
   return v;
 }
 

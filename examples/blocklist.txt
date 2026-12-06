@@ -1,0 +1,9 @@
+# Example blocklist for:  aperture --blocklist examples/blocklist.txt
+# One entry per line; everything after '#' becomes the label shown in the finding.
+# These are TEST entries from reserved documentation ranges, not real threats. Put entries
+# from your own threat feeds here. Aperture ships none, since stale lists give false confidence.
+
+203.0.113.0/24                        # TEST-NET-3 documentation range
+198.51.100.7                          # a single address
+evil.example                          # a domain; also matches www.evil.example and every other subdomain
+ja3:00000000000000000000000000000000  # a TLS client fingerprint (JA3), placeholder

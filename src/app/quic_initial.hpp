@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 struct QuicHello {
   std::string sni;
@@ -34,4 +34,4 @@ class QuicInitialTracker {
   std::map<std::string, Conn> conns_;  // keyed by the client's original destination connection ID
 };
 
-}  // namespace photon
+}  // namespace aperture

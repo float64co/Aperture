@@ -5,7 +5,7 @@
 
 #include "capture/capture_source.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 std::string readLine(const std::string& path) {
@@ -37,4 +37,4 @@ std::vector<InterfaceInfo> listInterfaces() {
   return out;
 }
 
-}  // namespace photon
+}  // namespace aperture

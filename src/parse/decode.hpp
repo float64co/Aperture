@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 struct PacketInfo {
   std::string src, dst;  // highest layer addresses available
@@ -25,6 +25,16 @@ struct PacketInfo {
   std::string tlsNegotiated, tlsCipher;
   std::string certSubject, certIssuer, certNotBefore, certNotAfter;  // times as YYYYMMDDhhmmss (UTC)
   bool certSelfSigned = false;
+  std::vector<std::string> certSans;  // DNS names the certificate is valid for
+  // More facts for the findings engine.
+  std::string ja3;                       // JA3 fingerprint of a ClientHello
+  bool clientHello = false;              // this packet carries a TLS ClientHello
+  bool clientLegacyOnly = false;         // ...that offers no modern cipher suite
+  int dnsRcode = -1;                     // DNS response code (-1 for queries / not DNS)
+  std::string dnsName;                   // first DNS question
+  bool httpLogin = false;                // plain-HTTP request to a login-looking URL
+  bool httpPasswordForm = false;         // plain-HTTP response containing a password field
+  bool httpSessionCookie = false;        // plain-HTTP request carrying a session-looking cookie
 
   // Raw facts, handy for coloring/filtering.
   int ipProto = -1;  // -1 = not an IP packet
@@ -45,4 +55,4 @@ PacketInfo decode(const std::uint8_t* data, std::size_t len, std::size_t wireLen
 
 std::vector<std::string> hexdump(const std::uint8_t* data, std::size_t len);
 
-}  // namespace photon
+}  // namespace aperture

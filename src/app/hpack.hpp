@@ -6,7 +6,7 @@
 #include <utility>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 using Header = std::pair<std::string, std::string>;
 
@@ -27,4 +27,4 @@ class HpackDecoder {
 
 bool huffmanDecode(const std::uint8_t* d, std::size_t n, std::string& out);
 
-}  // namespace photon
+}  // namespace aperture

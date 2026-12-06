@@ -1,9 +1,9 @@
-# Capture filters: used with  photon -c "expression"
+# Capture filters: used with  aperture -c "expression"
 # They are compiled to a kernel BPF program (Linux), so unwanted packets are
-# dropped before Photon ever sees them. Only these terms are pushed to the kernel:
+# dropped before Aperture ever sees them. Only these terms are pushed to the kernel:
 #   tcp udp icmp icmpv6 arp ip ipv6   port/sport/dport N[-M]   host/src host/dst host ADDR (IPv4/IPv6 literals)
 #   net/src net/dst net A.B.C.D/N     len/ttl OP N    and/or/not and parentheses
-# Other terms (dns, http, contains, ...) still work, but are applied by Photon after capture.
+# Other terms (dns, http, contains, ...) still work, but are applied by Aperture after capture.
 
 Only HTTPS:                     tcp and port 443
 Web traffic:                    tcp and (port 80 or port 443)

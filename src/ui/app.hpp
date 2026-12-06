@@ -1,9 +1,10 @@
 #pragma once
 #include <string>
 
+#include "core/intel.hpp"
 #include "io/recorder.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct AppOptions {
   std::string iface;          // -i
@@ -14,6 +15,7 @@ struct AppOptions {
   std::size_t maxPackets = 200000;
   unsigned ringMb = 64;
   RecorderOptions record;     // -w/-C/-G/-W: write the capture to disk while running
+  IntelOptions intel;         // --blocklist / --geoip / --allow-countries
   std::string keylogFile;     // --keylog (default: $SSLKEYLOGFILE)
   bool mouse = true;
   int theme = 0;
@@ -22,4 +24,4 @@ struct AppOptions {
 // Runs the interactive terminal UI.
 int runApp(const AppOptions& opt);
 
-}  // namespace photon
+}  // namespace aperture

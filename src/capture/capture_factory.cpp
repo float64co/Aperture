@@ -6,7 +6,7 @@
 #include "capture/npcap_source.hpp"
 #endif
 
-namespace photon {
+namespace aperture {
 
 std::unique_ptr<CaptureSource> makeCaptureSource() {
 #if defined(__linux__)
@@ -22,4 +22,4 @@ std::unique_ptr<CaptureSource> makeCaptureSource() {
 std::vector<InterfaceInfo> listInterfaces() { return {}; }
 #endif
 
-}  // namespace photon
+}  // namespace aperture

@@ -6,7 +6,7 @@
 
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using namespace fmt;
@@ -267,4 +267,4 @@ bool analyzeLineProto(const u8* d, std::size_t n, PacketInfo& p) {
   return true;
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -3,14 +3,16 @@
 #include <chrono>
 #include <deque>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "core/intel.hpp"
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct Captured;
 struct Flow;
@@ -31,14 +33,32 @@ struct Finding {
 
 class FindingsEngine {
  public:
-  void observe(const Captured& c);
+  void observe(const Captured& c, const std::vector<Flow>& flows);
+
+  // Cached facts about an address; classifying text addresses per packet was the hot spot.
+  struct IpKind { bool pub = false, priv = false, group = false, lan = false, v4 = false; std::uint32_t addr = 0; };
+  const IpKind& kind(const std::string& ip);
   const std::vector<Finding>& list() const { return findings_; }
   std::size_t count(Severity atLeast) const;
 
- private:
-  Finding& raise(const std::string& key, Severity sev, const std::string& kind, const std::string& title, const std::string& detail,
-                 std::uint64_t pkt, std::uint32_t flow);
+  // Raises (or updates) a finding from outside the engine, e.g. from decrypted traffic. `key` dedupes.
+  Finding& report(const std::string& key, Severity sev, const std::string& kind, const std::string& title, const std::string& detail,
+                  std::uint64_t pkt, std::uint32_t flow);
 
+  // Optional data you supply.
+  void setBlocklist(std::shared_ptr<const Blocklist> b) { blocklist_ = std::move(b); }
+  void setGeo(std::shared_ptr<const GeoDb> g, std::set<std::string> allowedCountries) { geo_ = std::move(g); allowed_ = std::move(allowedCountries); }
+
+ private:
+  // Counts events inside a sliding time window.
+  struct Win {
+    std::deque<double> t;
+    std::size_t add(double now, double window) {
+      while (!t.empty() && t.front() < now - window) t.pop_front();
+      t.push_back(now);
+      return t.size();
+    }
+  };
   struct Ev { double t; std::string host; unsigned port; };
   struct ScanState {
     std::deque<Ev> ev;
@@ -50,9 +70,23 @@ class FindingsEngine {
 
   void synScan(const Captured& c, double t);
   void synFlood(const Captured& c, double t);
-  void arp(const Captured& c);
+  void arp(const Captured& c, double t);
   void dns(const Captured& c);
-  void tls(const Captured& c);
+  void tls(const Captured& c, const Flow* f);
+  void cleartext(const Captured& c);
+  void bogon(const Captured& c);
+  void ttlMix(const Captured& c);
+  void dnsExtra(const Captured& c, double t);
+  void connection(const Captured& c, const Flow* f, const std::vector<Flow>& flows, double t);
+  void fanOut(const Captured& c, double t);
+  void beacon(const Captured& c, double t);
+  void traffic(const Captured& c, const Flow* f);
+  void ndp(const Captured& c);
+  void wrongPort(const Captured& c);
+  void bruteForce(const Captured& c, const Flow* f, double t);
+  void timing(const Captured& c, const Flow* f, double t);
+  void intel(const Captured& c);
+  void duplicateIp(const Captured& c);
 
   std::vector<Finding> findings_;
   std::map<std::string, std::size_t> index_;
@@ -61,6 +95,30 @@ class FindingsEngine {
   std::map<std::string, std::map<std::string, std::uint64_t>> arpMacs_;  // ip -> mac -> first packet
   std::map<std::string, DnsParent> dnsParents_;
   std::set<std::string> dhcpServers_;
+
+  std::map<std::string, Win> nxdomain_, arpRate_, authFail_;
+  std::map<std::string, int> nameState_;                    // dns name: bit0 public answer, bit1 private answer
+  std::unordered_map<std::string, std::map<int, int>> ttlClass_;  // tcp source -> initial-TTL class -> packets
+  std::map<std::string, std::deque<std::pair<double, std::string>>> fanout_, arpReq_;
+  std::map<std::string, std::map<std::uint32_t, double>> pendingSyn_;
+  double lastSweep_ = 0;
+  std::map<std::string, int> refused_, resets_, icmpBig_;
+  std::unordered_map<std::uint32_t, std::pair<int, int>> flowRetrans_;  // flow -> (retransmissions, packets)
+  std::map<std::string, std::vector<double>> beacons_;
+  std::map<std::string, std::uint64_t> dnsBytes_;
+  std::set<std::string> raSenders_;
+  std::map<std::string, std::map<std::string, std::uint64_t>> ndpMacs_;
+  std::map<std::string, std::deque<double>> sshShort_;
+  std::set<std::uint32_t> countedFlows_, longLived_;
+  std::unordered_map<std::uint32_t, double> lastSeen_;
+  std::unordered_map<std::string, std::map<std::string, int>> ipMacs_;  // IPv4 source -> raw source MAC -> packets
+
+  std::unordered_map<std::string, IpKind> kindCache_;
+  std::shared_ptr<const Blocklist> blocklist_;
+  std::shared_ptr<const GeoDb> geo_;
+  std::set<std::string> allowed_;
+  std::map<std::string, std::string> blCache_;                       // ip -> label ("" = not listed)
+  std::map<std::string, std::pair<bool, GeoDb::Info>> geoCache_;
 };
 
-}  // namespace photon
+}  // namespace aperture

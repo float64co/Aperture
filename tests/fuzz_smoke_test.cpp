@@ -1,6 +1,6 @@
 // Deterministic mutation fuzzing: the decoders, filter compiler/evaluator, BPF compiler, pcap reader and
 // packet store all take untrusted bytes or text, so none of them may crash or hang on garbage.
-// Run it under -DPHOTON_SANITIZE=ON to also catch out-of-bounds reads and undefined behaviour.
+// Run it under -DAPERTURE_SANITIZE=ON to also catch out-of-bounds reads and undefined behaviour.
 #include <cstdio>
 #include <fstream>
 #include <iostream>
@@ -11,6 +11,7 @@
 #include "app/inflate.hpp"
 #include "app/quic_initial.hpp"
 #include "bpf/bpf.hpp"
+#include "core/intel.hpp"
 #include "core/tls_decrypt.hpp"
 #include "core/store.hpp"
 #include "core/stream.hpp"
@@ -18,7 +19,7 @@
 #include "quic_builder.hpp"
 #include "sample_traffic.hpp"
 
-using namespace photon;
+using namespace aperture;
 
 static std::mt19937_64 rng(0xF10A7064ull);
 static unsigned rnd(unsigned n) { return n ? static_cast<unsigned>(rng() % n) : 0; }
@@ -44,7 +45,7 @@ int main() {
   std::vector<std::shared_ptr<Filter>> filters;
   for (const char* file : {"filters.txt", "capture-filters.txt"}) {
     std::vector<std::string> errs;
-    for (auto& p : loadPresets(std::string(PHOTON_EXAMPLES_DIR) + "/" + file, errs)) {
+    for (auto& p : loadPresets(std::string(APERTURE_EXAMPLES_DIR) + "/" + file, errs)) {
       std::string e;
       filters.push_back(Filter::compile(p.expr, e));
     }
@@ -95,7 +96,7 @@ int main() {
   }
 
   // ---- 3. the pcap/pcapng reader on corrupted files ----
-  const std::string path = std::string(PHOTON_TMP_DIR) + "/fuzz.pcap";
+  const std::string path = std::string(APERTURE_TMP_DIR) + "/fuzz.pcap";
   {
     PcapWriter w;
     std::string e;
@@ -138,12 +139,12 @@ int main() {
     for (const char* fx : {"h2_tls13", "h2_tls12", "http1_post", "tls13_aes128", "tls12_gcm128"}) {
       PcapReader rd;
       std::string e;
-      if (!rd.open(std::string(PHOTON_FIXTURES_DIR) + "/" + fx + ".pcap", e)) continue;
+      if (!rd.open(std::string(APERTURE_FIXTURES_DIR) + "/" + fx + ".pcap", e)) continue;
       Store s2;
       RawPacket rp;
       while (rd.next(rp)) { PacketInfo i = decode(rp.data.data(), rp.data.size(), rp.wireLen); s2.add(std::move(rp), std::move(i)); rp = RawPacket(); }
       KeyLog kl;
-      kl.load(std::string(PHOTON_FIXTURES_DIR) + "/" + fx + ".keys", e);
+      kl.load(std::string(APERTURE_FIXTURES_DIR) + "/" + fx + ".keys", e);
       for (auto& f : s2.flows()) if (f.tls) {
         TlsDecrypted d = decryptFlow(s2, kl, f.id);
         app.emplace_back(d.app[0].data, d.app[1].data);
@@ -196,12 +197,12 @@ int main() {
   {
     std::string e;
     PcapReader rd;
-    if (rd.open(std::string(PHOTON_FIXTURES_DIR) + "/tls13_aes128.pcap", e)) {
+    if (rd.open(std::string(APERTURE_FIXTURES_DIR) + "/tls13_aes128.pcap", e)) {
       Store s2;
       RawPacket rp;
       while (rd.next(rp)) { PacketInfo i = decode(rp.data.data(), rp.data.size(), rp.wireLen); s2.add(std::move(rp), std::move(i)); rp = RawPacket(); }
       KeyLog kl;
-      kl.load(std::string(PHOTON_FIXTURES_DIR) + "/tls13_aes128.keys", e);
+      kl.load(std::string(APERTURE_FIXTURES_DIR) + "/tls13_aes128.keys", e);
       Reassembled ra = reassemble(s2, 1);
       for (int iter = 0; iter < 3000; ++iter) {
         DirData d[2] = {ra.dir[0], ra.dir[1]};
@@ -210,7 +211,7 @@ int main() {
         TlsDecrypted t = decryptStreams(d, kl);
         (void)t;
       }
-      const std::string kp = std::string(PHOTON_TMP_DIR) + "/fuzz.keys";
+      const std::string kp = std::string(APERTURE_TMP_DIR) + "/fuzz.keys";
       for (int iter = 0; iter < 300; ++iter) {
         std::string text;
         for (unsigned k = 0, n = rnd(6); k < n; ++k) {
@@ -224,6 +225,31 @@ int main() {
         KeyLog k2;
         k2.load(kp, e);
       }
+    }
+  }
+
+  // ---- 6. blocklist and GeoIP files full of garbage ----
+  {
+    const std::string bp = std::string(APERTURE_TMP_DIR) + "/fuzz-block.txt", gp = std::string(APERTURE_TMP_DIR) + "/fuzz-geo.csv";
+    for (int iter = 0; iter < 500; ++iter) {
+      std::string b, g;
+      for (unsigned k = 0, n = rnd(30); k < n; ++k) {
+        for (unsigned j = 0, m = rnd(40); j < m; ++j) b += "0123456789./:abcdef ja3:#-xyz,\t"[rnd(31)];
+        b += "\n";
+        for (unsigned j = 0, m = rnd(60); j < m; ++j) g += "0123456789./,ASas XYZ#"[rnd(22)];
+        g += "\n";
+      }
+      std::ofstream(bp, std::ios::binary | std::ios::trunc) << b;
+      std::ofstream(gp, std::ios::binary | std::ios::trunc) << g;
+      Blocklist bl;
+      std::string e;
+      bl.load(bp, e);
+      std::string label;
+      bl.matchIp("203.0.113.9", label); bl.matchName("a.b.evil.test", label); bl.matchJa3("abcdef", label);
+      GeoDb geo;
+      geo.load(gp, e);
+      GeoDb::Info gi;
+      geo.lookup("203.0.113.9", gi); geo.lookup("not an ip", gi);
     }
   }
 

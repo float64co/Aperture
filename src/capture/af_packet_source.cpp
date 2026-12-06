@@ -13,7 +13,7 @@
 #include <cerrno>
 #include <cstring>
 
-namespace photon {
+namespace aperture {
 
 static_assert(sizeof(BpfInsn) == sizeof(sock_filter), "BpfInsn must match sock_filter");
 
@@ -25,7 +25,7 @@ bool AfPacketSource::open(const std::string& iface, std::string& err) {
   fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
   if (fd_ < 0) {
     err = std::string("socket(AF_PACKET): ") + std::strerror(errno);
-    if (errno == EPERM || errno == EACCES) err += " (run as root, or: sudo setcap cap_net_raw+eip ./photon)";
+    if (errno == EPERM || errno == EACCES) err += " (run as root, or: sudo setcap cap_net_raw+eip ./aperture)";
     return false;
   }
   loIndex_ = static_cast<int>(if_nametoindex("lo"));
@@ -215,4 +215,4 @@ void AfPacketSource::close() {
   if (fd_ >= 0) { ::close(fd_); fd_ = -1; }
 }
 
-}  // namespace photon
+}  // namespace aperture

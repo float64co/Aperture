@@ -3,7 +3,7 @@
 #include "parse/analyze.hpp"
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using namespace fmt;
@@ -157,4 +157,4 @@ PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen) {
   return p;
 }
 
-}  // namespace photon
+}  // namespace aperture

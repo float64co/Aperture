@@ -7,7 +7,7 @@
 struct tpacket_block_desc;
 struct tpacket3_hdr;
 
-namespace photon {
+namespace aperture {
 
 // Linux raw AF_PACKET socket. Needs root or CAP_NET_RAW.
 // Uses a memory-mapped TPACKET_V3 ring (kernel timestamps, batching, no per-packet syscalls)
@@ -48,4 +48,4 @@ class AfPacketSource final : public CaptureSource {
   std::vector<std::uint8_t> buf_ = std::vector<std::uint8_t>(65536);
 };
 
-}  // namespace photon
+}  // namespace aperture

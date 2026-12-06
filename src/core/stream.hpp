@@ -8,7 +8,7 @@
 #include "app/dirdata.hpp"
 #include "core/store.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct StreamChunk {
   int dir = 0;  // 0 = client (flow initiator) -> server, 1 = server -> client
@@ -35,4 +35,4 @@ struct Reassembled {
 
 Reassembled reassemble(const Store& store, std::uint32_t flowId);
 
-}  // namespace photon
+}  // namespace aperture

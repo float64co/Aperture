@@ -4,7 +4,7 @@
 
 #include "parse/addr.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 // ---- kernel-side expression tree -------------------------------------------
@@ -277,4 +277,4 @@ bool compileBpf(const Filter& f, BpfProgram& out, std::string& err) {
   return true;
 }
 
-}  // namespace photon
+}  // namespace aperture

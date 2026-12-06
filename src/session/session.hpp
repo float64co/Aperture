@@ -14,7 +14,7 @@
 #include "io/recorder.hpp"
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct SessionOptions {
   std::string iface;          // live capture interface ("" = backend default / all)
@@ -68,4 +68,4 @@ class Session {
   static constexpr std::size_t kMaxInbox = 100000;  // backpressure: the capture waits (kernel buffers) instead of eating RAM
 };
 
-}  // namespace photon
+}  // namespace aperture

@@ -5,7 +5,7 @@
 
 #include "crypto/crypto.hpp"
 
-using namespace photon::crypto;
+using namespace aperture::crypto;
 
 static Bytes S(const std::string& s) { return Bytes(s.begin(), s.end()); }
 static std::string H(const Bytes& b) { return toHex(b); }

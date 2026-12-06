@@ -1,12 +1,12 @@
 #pragma once
-// Getting data out of Photon: packet lists as CSV / JSON / text, and downloaded HTTP objects as files.
+// Getting data out of Aperture: packet lists as CSV / JSON / text, and downloaded HTTP objects as files.
 #include <string>
 #include <vector>
 
 #include "app/appdecode.hpp"
 #include "core/store.hpp"
 
-namespace photon {
+namespace aperture {
 
 enum class ExportFormat { Csv, Json, Text };
 // Chooses by file extension: .csv, .json, anything else is plain text.
@@ -20,4 +20,4 @@ long saveObjects(const std::vector<HttpObject>& objects, const std::string& dir,
 
 std::string isoTime(TimePoint tp);  // 2026-01-01T12:00:00.123456Z
 
-}  // namespace photon
+}  // namespace aperture

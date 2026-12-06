@@ -7,7 +7,7 @@
 
 #include "bpf/bpf_insn.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct RawPacket {
   std::chrono::system_clock::time_point ts;
@@ -46,4 +46,4 @@ std::unique_ptr<CaptureSource> makeCaptureSource();
 // Interfaces a live capture could use (may be empty if the platform can't enumerate).
 std::vector<InterfaceInfo> listInterfaces();
 
-}  // namespace photon
+}  // namespace aperture

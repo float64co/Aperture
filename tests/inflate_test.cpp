@@ -6,7 +6,7 @@
 #include "crypto/crypto.hpp"
 #include "inflate_vectors.hpp"
 
-using namespace photon;
+using namespace aperture;
 
 static std::string fromHex(const std::string& h) {
   crypto::Bytes b = crypto::fromHex(h);

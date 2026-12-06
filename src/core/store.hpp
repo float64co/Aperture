@@ -14,10 +14,11 @@
 #include "app/quic_initial.hpp"
 #include "capture/capture_source.hpp"
 #include "core/findings.hpp"
+#include "core/intel.hpp"
 #include "filter/filter.hpp"
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 using TimePoint = std::chrono::system_clock::time_point;
 
@@ -116,6 +117,13 @@ class Store {
   // ---- security findings ------------------------------------------------
   const std::vector<Finding>& findings() const { return findings_.list(); }
   std::size_t findingCount(Severity atLeast) const { return findings_.count(atLeast); }
+  // Raise a finding from outside (e.g. found inside decrypted traffic). `key` dedupes repeats.
+  void reportFinding(const std::string& key, Severity sev, const std::string& kind, const std::string& title, const std::string& detail,
+                     std::uint64_t pkt, std::uint32_t flow) { findings_.report(key, sev, kind, title, detail, pkt, flow); }
+  // Optional data you supply: blocklist (IPs, domains, JA3), and GeoIP with the countries you expect to talk to.
+  void setBlocklist(std::shared_ptr<const Blocklist> b) { findings_.setBlocklist(std::move(b)); }
+  void setGeo(std::shared_ptr<const GeoDb> g, std::set<std::string> allowedCountries) { geo_ = g; findings_.setGeo(std::move(g), std::move(allowedCountries)); }
+  const GeoDb* geo() const { return geo_.get(); }
 
   // ---- credentials -----------------------------------------------------------
   const std::vector<Credential>& credentials() const { return creds_; }
@@ -162,6 +170,7 @@ class Store {
   std::set<std::string> credKeys_;
   QuicInitialTracker quic_;
   FindingsEngine findings_;
+  std::shared_ptr<const GeoDb> geo_;
 };
 
-}  // namespace photon
+}  // namespace aperture

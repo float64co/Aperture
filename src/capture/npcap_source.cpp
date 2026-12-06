@@ -6,7 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 // The few libpcap types we need, declared locally so no SDK headers are required.
@@ -128,5 +128,5 @@ void NpcapSource::close() {
   if (pcap_) { api().close(pcap_); pcap_ = nullptr; }
 }
 
-}  // namespace photon
+}  // namespace aperture
 #endif  // _WIN32

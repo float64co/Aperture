@@ -1,7 +1,7 @@
 # Test fixtures
 
 Real sessions, not synthetic bytes: `curl` talking to the Go HTTPS server in `tools/tlssrv/main.go` over a private
-loopback, recorded with `photon -w`, together with the TLS key log (`SSLKEYLOGFILE`) curl wrote.
+loopback, recorded with `aperture -w`, together with the TLS key log (`SSLKEYLOGFILE`) curl wrote.
 
 | File | What it is |
 |---|---|

@@ -4,7 +4,7 @@
 
 #include "core/stream.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 bool looksLikeClient(const std::string& d) {
@@ -61,7 +61,24 @@ bool FlowAnalyzer::pump(Store& store) {
     if (!f.tls) continue;
     const FlowAnalysis& fa = get(store, f.id);
     if (!fa.appFromTls) continue;
+    for (auto& ck : fa.app.cookies) {  // cookie hygiene is only meaningful for traffic that was inside TLS
+      std::string n = ck.name;
+      for (auto& ch : n) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      bool sensitive = false;
+      for (const char* k : {"sess", "sid", "auth", "token", "jwt", "login", "remember"}) sensitive |= n.find(k) != std::string::npos;
+      if (!sensitive) continue;
+      std::string where = ck.host.empty() ? f.b : ck.host;
+      if (!ck.secure)
+        store.reportFinding("cookie-secure|" + where + "|" + ck.name, Severity::Low, "Cookie without Secure", "Cookie '" + ck.name + "' from " + where + " is set without the Secure flag",
+                            "Without Secure the browser also sends this cookie over plain HTTP, where anyone on the path can read it and hijack the session.", ck.no, f.id);
+      if (!ck.httpOnly)
+        store.reportFinding("cookie-httponly|" + where + "|" + ck.name, Severity::Low, "Cookie without HttpOnly", "Session cookie '" + ck.name + "' from " + where + " is readable by page scripts",
+                            "Without HttpOnly, any script on the page (including an injected one) can steal the cookie.", ck.no, f.id);
+    }
     for (auto& c : fa.app.creds) {
+      if (c.inUrl)
+        store.reportFinding("urlsecret|" + c.kind + "|" + f.b, Severity::Medium, "Secret in URL", c.kind + " sent in the URL to " + f.b + " (inside TLS)",
+                            "Secrets in a URL end up in server logs, browser history and Referer headers even though the connection is encrypted. Use a request header or body instead.", c.no, f.id);
       Credential cr;
       cr.no = c.no;
       cr.kind = c.kind + " (inside TLS)";
@@ -84,4 +101,4 @@ std::vector<HttpObject> FlowAnalyzer::allObjects(const Store& store) {
   return out;
 }
 
-}  // namespace photon
+}  // namespace aperture

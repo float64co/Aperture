@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 // One direction of a stream as a single byte string, with a map from byte offset to the packet that carried it.
 struct DirData {
@@ -21,4 +21,4 @@ struct DirData {
   std::size_t usable() const { return std::min(data.size(), firstGap()); }
 };
 
-}  // namespace photon
+}  // namespace aperture

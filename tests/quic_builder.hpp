@@ -3,7 +3,7 @@
 #include "crypto/crypto.hpp"
 
 namespace qb {
-namespace crypto = ::photon::crypto;
+namespace crypto = ::aperture::crypto;
 using crypto::Bytes;
 
 inline void putVarint2(Bytes& v, unsigned x) { v.push_back(static_cast<std::uint8_t>(0x40 | (x >> 8))); v.push_back(static_cast<std::uint8_t>(x)); }

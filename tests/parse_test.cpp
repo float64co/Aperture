@@ -7,16 +7,16 @@
 
 using namespace pb;
 
-static photon::PacketInfo dec(const Bytes& f) { return photon::decode(f.data(), f.size()); }
+static aperture::PacketInfo dec(const Bytes& f) { return aperture::decode(f.data(), f.size()); }
 
-static bool hasNote(const photon::PacketInfo& p, const std::string& needle) {
+static bool hasNote(const aperture::PacketInfo& p, const std::string& needle) {
   for (auto& n : p.notes) if (n.find(needle) != std::string::npos) return true;
   return false;
 }
 
 int main() {
-  assert(photon::md5hex("") == "d41d8cd98f00b204e9800998ecf8427e");
-  assert(photon::md5hex("abc") == "900150983cd24fb0d6963f7d28e17f72");
+  assert(aperture::md5hex("") == "d41d8cd98f00b204e9800998ecf8427e");
+  assert(aperture::md5hex("abc") == "900150983cd24fb0d6963f7d28e17f72");
 
   auto syn = dec(tcp4("10.0.0.1", "10.0.0.2", 51234, 443, 0x02, 1000, 0));
   assert(syn.proto == "TCP");
@@ -25,9 +25,9 @@ int main() {
   assert(syn.tcpSeq == 1000 && syn.hasPorts);
 
   auto f = tcp4("10.0.0.1", "10.0.0.2", 1, 2, 0x02, 0, 0);
-  assert(photon::decode(f.data(), 10).proto == "?");
-  assert(photon::decode(f.data(), 20).summary == "truncated IPv4");
-  assert(photon::hexdump(f.data(), 20).size() == 2);
+  assert(aperture::decode(f.data(), 10).proto == "?");
+  assert(aperture::decode(f.data(), 20).summary == "truncated IPv4");
+  assert(aperture::hexdump(f.data(), 20).size() == 2);
 
   auto http = dec(tcp4("10.0.0.1", "93.184.216.34", 51234, 80, 0x18, 1, 1,
       bytes("GET /login?user=bob&password=hunter2 HTTP/1.1\r\nHost: example.com\r\n"

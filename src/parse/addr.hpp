@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-namespace photon {
+namespace aperture {
 
 inline bool parseIpv4(const std::string& s, std::uint32_t& out) {
   unsigned o[4];
@@ -49,4 +49,4 @@ inline bool parseIpv6(const std::string& s, std::uint8_t out[16]) {
   return true;
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -6,7 +6,7 @@
 #include "parse/analyze.hpp"
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using crypto::Bytes;
@@ -124,4 +124,4 @@ QuicInitialTracker::Result QuicInitialTracker::feed(const u8* d, std::size_t n, 
   return Result::HelloComplete;
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -9,7 +9,7 @@
 
 #include "app/dirdata.hpp"
 
-namespace photon {
+namespace aperture {
 
 struct HttpObject {
   std::uint32_t flowId = 0;
@@ -24,12 +24,20 @@ struct HttpObject {
 struct FoundCredential {
   std::uint64_t no = 0;
   std::string kind, detail;
+  bool inUrl = false;  // found in the URL's query string (ends up in logs, history and Referer headers)
+};
+
+struct FoundCookie {
+  std::uint64_t no = 0;
+  std::string host, name;
+  bool secure = false, httpOnly = false;
 };
 
 struct AppDecoded {
   std::string protocol;  // "HTTP/1.x", "HTTP/2", or empty when nothing was recognised
   std::map<std::uint64_t, std::vector<std::string>> notes;  // packet number -> analysis lines
   std::vector<FoundCredential> creds;
+  std::vector<FoundCookie> cookies;  // Set-Cookie headers seen in responses
   std::vector<HttpObject> objects;
 };
 
@@ -38,4 +46,4 @@ AppDecoded decodeApplication(const DirData& client, const DirData& server);
 
 std::string objectFileName(const HttpObject& o);  // sanitized, with an extension guessed from the content type
 
-}  // namespace photon
+}  // namespace aperture

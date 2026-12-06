@@ -9,13 +9,13 @@ using namespace pb;
 
 struct P {
   Bytes raw;
-  photon::PacketInfo info;
-  explicit P(Bytes b) : raw(std::move(b)), info(photon::decode(raw.data(), raw.size())) {}
+  aperture::PacketInfo info;
+  explicit P(Bytes b) : raw(std::move(b)), info(aperture::decode(raw.data(), raw.size())) {}
   bool match(const std::string& expr, std::uint32_t flow = 0, bool marked = false) const {
     std::string err;
-    auto f = photon::Filter::compile(expr, err);
+    auto f = aperture::Filter::compile(expr, err);
     if (!f) { std::cerr << "compile failed: " << expr << " -> " << err << "\n"; std::abort(); }
-    photon::FilterTarget t;
+    aperture::FilterTarget t;
     t.info = &info; t.data = raw.data(); t.len = raw.size(); t.wireLen = static_cast<std::uint32_t>(raw.size());
     t.flowId = flow; t.marked = marked;
     t.nameOf = [](const std::string& ip) { return ip == "93.184.216.34" ? std::string("www.example.com") : std::string(); };
@@ -25,7 +25,7 @@ struct P {
 
 static bool bad(const std::string& expr) {
   std::string err;
-  bool failed = !photon::Filter::compile(expr, err);
+  bool failed = !aperture::Filter::compile(expr, err);
   if (failed) assert(!err.empty());
   return failed;
 }
@@ -74,7 +74,7 @@ int main() {
   // every shipped example must compile
   for (const char* file : {"filters.txt", "capture-filters.txt"}) {
     std::vector<std::string> errs;
-    auto ps = photon::loadPresets(std::string(PHOTON_EXAMPLES_DIR) + "/" + file, errs);
+    auto ps = aperture::loadPresets(std::string(APERTURE_EXAMPLES_DIR) + "/" + file, errs);
     for (auto& e : errs) std::cerr << e << "\n";
     assert(errs.empty() && ps.size() > 10);
   }

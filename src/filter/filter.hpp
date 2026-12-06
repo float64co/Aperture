@@ -11,7 +11,7 @@
 
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 // Everything a filter may look at for one packet.
 struct FilterTarget {
@@ -25,10 +25,11 @@ struct FilterTarget {
   const std::vector<std::string>* expert = nullptr;
   const std::string* comment = nullptr;  // user annotation on the packet
   std::function<std::string(const std::string&)> nameOf;  // ip -> hostname ("" if unknown); may be empty
+  std::function<std::string(const std::string&)> countryOf, asnOf;  // GeoIP lookups; may be empty
 };
 
 struct FNode {
-  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment };
+  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment, Country, Asn };
   enum Dir { Any, Src, Dst };
   Kind kind = True;
   std::shared_ptr<FNode> a, b;
@@ -59,4 +60,4 @@ struct Preset {
 // File format: "name: expression" per line, '#' starts a comment. Invalid lines are reported in `errors`.
 std::vector<Preset> loadPresets(const std::string& path, std::vector<std::string>& errors);
 
-}  // namespace photon
+}  // namespace aperture

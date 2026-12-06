@@ -2,7 +2,7 @@
 
 #include "ui/curses_compat.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 struct Style { short fg; int attr; };
@@ -65,4 +65,4 @@ int catAttr(Cat c) {
   return COLOR_PAIR(kCatBase + static_cast<int>(c)) | s.attr;
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -8,7 +8,7 @@
 
 #include "ui/theme.hpp"
 
-namespace photon {
+namespace aperture {
 
 std::vector<std::string> wrapText(std::string s, int width) {
   std::vector<std::string> out;
@@ -58,7 +58,7 @@ std::string fmtDuration(double s) {
 void drawTitleBar(const std::string& crumb) {
   attron(COLOR_PAIR(kTitle));
   mvhline(0, 0, ' ', COLS);
-  mvprintw(0, 0, " Float64  Photon%s", crumb.empty() ? "" : ("  >  " + crumb).c_str());
+  mvprintw(0, 0, " Float64  Aperture%s", crumb.empty() ? "" : ("  >  " + crumb).c_str());
   attroff(COLOR_PAIR(kTitle));
   attron(COLOR_PAIR(kBrand));
   mvprintw(0, 0, " Float64 ");
@@ -260,4 +260,4 @@ int pickList(const std::string& title, std::vector<std::string> items, int initi
   return result;
 }
 
-}  // namespace photon
+}  // namespace aperture

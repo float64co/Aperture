@@ -1,8 +1,8 @@
 @echo off
 rem ============================================================================
-rem  Photon: Windows build.   Usage:  build.bat [Release|Debug] [clean]
+rem  Aperture: Windows build.   Usage:  build.bat [Release|Debug] [clean]
 rem
-rem  Produces  dist\photon.exe  (static, no DLLs to ship) plus dist\examples.
+rem  Produces  dist\aperture.exe  (static, no DLLs to ship) plus dist\examples.
 rem  Needs:  CMake, Visual Studio 2019 or newer with the "Desktop development
 rem          with C++" workload, and Git (only used to fetch vcpkg, which supplies
 rem          the PDCurses terminal library).
@@ -41,7 +41,7 @@ if "%VSMAJOR%"=="16" set "GEN=Visual Studio 16 2019"
 if "%VSMAJOR%"=="17" set "GEN=Visual Studio 17 2022"
 if "%VSMAJOR%"=="18" set "GEN=Visual Studio 18 2026"
 if "%GEN%"=="" goto :novs
-echo [photon] Using %GEN% (%VSVER%), configuration %CONFIG%
+echo [aperture] Using %GEN% (%VSVER%), configuration %CONFIG%
 
 rem ---- vcpkg + PDCurses -----------------------------------------------------
 set "VCPKG=%VCPKG_ROOT%"
@@ -50,14 +50,14 @@ if exist "%VCPKG%\vcpkg.exe" goto :havevcpkg
 if exist "%VCPKG%\bootstrap-vcpkg.bat" goto :bootstrap
 where git >nul 2>nul
 if errorlevel 1 goto :nogit
-echo [photon] Fetching vcpkg into "%VCPKG%" ...
+echo [aperture] Fetching vcpkg into "%VCPKG%" ...
 git clone --depth 1 https://github.com/microsoft/vcpkg "%VCPKG%"
 if errorlevel 1 goto :fail
 :bootstrap
 call "%VCPKG%\bootstrap-vcpkg.bat" -disableMetrics
 if errorlevel 1 goto :fail
 :havevcpkg
-echo [photon] Installing PDCurses (%TRIPLET%) ...
+echo [aperture] Installing PDCurses (%TRIPLET%) ...
 "%VCPKG%\vcpkg.exe" install pdcurses:%TRIPLET%
 if errorlevel 1 goto :fail
 
@@ -68,35 +68,35 @@ cmake -S . -B "%BUILD%" -G "%GEN%" -A x64 ^
   -DVCPKG_TARGET_TRIPLET=%TRIPLET% ^
   -DCMAKE_MSVC_RUNTIME_LIBRARY=%RUNTIME%
 if errorlevel 1 goto :fail
-cmake --build "%BUILD%" --config %CONFIG% --target photon --parallel
+cmake --build "%BUILD%" --config %CONFIG% --target aperture --parallel
 if errorlevel 1 goto :fail
 
 rem ---- collect the result -------------------------------------------------------------
 if not exist dist mkdir dist
-copy /Y "%BUILD%\%CONFIG%\photon.exe" "dist\photon.exe" >nul
+copy /Y "%BUILD%\%CONFIG%\aperture.exe" "dist\aperture.exe" >nul
 if errorlevel 1 goto :fail
 xcopy /E /I /Y /Q examples dist\examples >nul
 
 echo.
-echo [photon] Built dist\photon.exe
+echo [aperture] Built dist\aperture.exe
 if not exist "%SystemRoot%\System32\Npcap\wpcap.dll" (
-  echo [photon] Npcap is not installed. Live capture needs it: https://npcap.com
-  echo [photon] You can still open capture files:  dist\photon.exe -r dist\examples\sample.pcap
+  echo [aperture] Npcap is not installed. Live capture needs it: https://npcap.com
+  echo [aperture] You can still open capture files:  dist\aperture.exe -r dist\examples\sample.pcap
 )
-echo [photon] Live capture: run from a console started as Administrator, e.g.  dist\photon.exe
+echo [aperture] Live capture: run from a console started as Administrator, e.g.  dist\aperture.exe
 exit /b 0
 
 :nocmake
-echo [photon] CMake was not found on PATH. Install it from https://cmake.org/download/ and run this again.
+echo [aperture] CMake was not found on PATH. Install it from https://cmake.org/download/ and run this again.
 exit /b 1
 :novs
-echo [photon] Visual Studio 2019 or newer with the "Desktop development with C++" workload was not found.
-echo [photon] Get the free Community edition: https://visualstudio.microsoft.com/downloads/
+echo [aperture] Visual Studio 2019 or newer with the "Desktop development with C++" workload was not found.
+echo [aperture] Get the free Community edition: https://visualstudio.microsoft.com/downloads/
 exit /b 1
 :nogit
-echo [photon] Git was not found, and vcpkg (which provides PDCurses) is not set up.
-echo [photon] Install Git from https://git-scm.com/ or point VCPKG_ROOT at an existing vcpkg checkout.
+echo [aperture] Git was not found, and vcpkg (which provides PDCurses) is not set up.
+echo [aperture] Install Git from https://git-scm.com/ or point VCPKG_ROOT at an existing vcpkg checkout.
 exit /b 1
 :fail
-echo [photon] Build failed (see the messages above).
+echo [aperture] Build failed (see the messages above).
 exit /b 1

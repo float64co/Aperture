@@ -1,4 +1,4 @@
-# Photon
+# Aperture
 
 **A fast terminal packet sniffer with a clickable ncurses UI.** Live Linux capture, pcap/pcapng files, kernel BPF filters, flows, TCP stream follow, and cleartext-credential spotting. By Float64.
 
@@ -6,14 +6,14 @@ C++17. Runs on Linux (developed in WSL2) and Windows (Npcap + PDCurses).
 
 ```
 cmake -S . -B build && cmake --build build
-sudo build/photon                         # pick an interface from a list, then browse live traffic
-build/photon -r examples/sample.pcap      # no root needed: open a capture file
+sudo build/aperture                         # pick an interface from a list, then browse live traffic
+build/aperture -r examples/sample.pcap      # no root needed: open a capture file
 ```
 
 Capturing needs root or `CAP_NET_RAW`. To run without `sudo`: `cmake --build build --target setcap`.
 On WSL2 you only see traffic on the WSL virtual network (`eth0`), not the Windows host's other adapters.
 
-![Photon showing a live capture: colour-coded packet list, the View menu open, and the hex dump and analysis panels for the selected packet](screenshot.png)
+![Aperture showing a live capture: colour-coded packet list, the View menu open, and the hex dump and analysis panels for the selected packet](screenshot.png)
 
 ## Building on Windows
 
@@ -22,8 +22,8 @@ build.bat            REM Release; or: build.bat Debug, build.bat clean
 ```
 
 Needs CMake, Visual Studio 2019+ (C++ workload) and Git. The script fetches vcpkg and PDCurses itself, and writes a
-self-contained `dist\photon.exe` plus `dist\examples`. Live capture needs [Npcap](https://npcap.com) and a console run as
-Administrator; `photon.exe -r FILE` needs neither. Windows-only gaps: reverse DNS lookups (`d`, second press) are not implemented there yet, and macOS has no capture backend.
+self-contained `dist\aperture.exe` plus `dist\examples`. Live capture needs [Npcap](https://npcap.com) and a console run as
+Administrator; `aperture.exe -r FILE` needs neither. Windows-only gaps: reverse DNS lookups (`d`, second press) are not implemented there yet, and macOS has no capture backend.
 
 ## Command line
 
@@ -39,6 +39,8 @@ Administrator; `photon.exe -r FILE` needs neither. Windows-only gaps: reverse DN
 | `--keylog FILE` | TLS key log (`SSLKEYLOGFILE` format) used to decrypt HTTPS; defaults to `$SSLKEYLOGFILE` |
 | `-t`, `-N COUNT`, `-s SECONDS` | no UI: print one line per packet; stop after COUNT packets / SECONDS |
 | `--findings` | no UI: print the security findings when done |
+| `--blocklist FILE` | addresses, networks, domains and `ja3:` fingerprints to alert on (repeatable) |
+| `--geoip FILE`, `--allow-countries US,GB` | location lookups from a CSV you supply; flag public addresses in any other country |
 | `--export FILE` | no UI: write the (filtered) packets to FILE as `.csv`, `.json` or text |
 | `--objects DIR` | no UI: save the HTTP files that were downloaded into DIR (decrypts when `--keylog` is given) |
 | `--theme 0\|1\|2` | default / colorblind-safe / monochrome |
@@ -46,7 +48,7 @@ Administrator; `photon.exe -r FILE` needs neither. Windows-only gaps: reverse DN
 
 ## Keys
 
-Press `?` inside Photon for the full list. The essentials:
+Press `?` inside Aperture for the full list. The essentials:
 
 | Key | |
 |---|---|
@@ -74,27 +76,42 @@ Press `?` inside Photon for the full list. The essentials:
 
 ## Decrypting HTTPS
 
-Photon reads TLS 1.2 and 1.3 (AES-128/256-GCM and ChaCha20-Poly1305) when it has the session keys. Browsers and `curl`
+Aperture reads TLS 1.2 and 1.3 (AES-128/256-GCM and ChaCha20-Poly1305) when it has the session keys. Browsers and `curl`
 write them to a file if you ask:
 
 ```
 SSLKEYLOGFILE=$HOME/tls-keys.log firefox          # or chromium, or curl, or most apps built on NSS/OpenSSL/Go
-sudo photon -i eth0 --keylog $HOME/tls-keys.log   # or press K inside Photon
+sudo aperture -i eth0 --keylog $HOME/tls-keys.log   # or press K inside Aperture
 ```
 
 Decrypted flows show what was inside right in the Analysis panel (HTTP requests and responses, HTTP/2 headers
 decoded from HPACK, handshake messages, certificates), `t` follows the decrypted stream, `E` lists downloaded files
 (gzip and deflate are unpacked), and credentials found inside TLS are added to the `c` list. The key log is re-read as
 it grows. Not supported: CBC cipher suites, 0-RTT early data, and QUIC/HTTP/3 payloads (the QUIC *Initial* is
-readable by anyone, so the server name is shown, but the data after it needs keys Photon can't derive).
+readable by anyone, so the server name is shown, but the data after it needs keys Aperture can't derive).
 
 ## Security findings
 
-Passive heuristics over what was captured (press `F`, or `photon -r FILE --findings`). They are hints to check, not proof:
+Passive heuristics over what was captured (press `F`, or `aperture -r FILE --findings`). They are hints to check, not proof,
+and each has a plain-English explanation and a packet to jump to. They fall into groups:
 
-port scans and host sweeps, SYN floods, ARP spoofing (one IP, two MACs), DNS tunneling, expired / expiring / not-yet-valid /
-self-signed certificates, legacy TLS versions and weak ciphers, several DHCP servers answering, ICMP redirects, and
-cleartext credentials. `examples/suspicious.pcap` triggers all of them.
+* **Attacks on the network:** port scans, host sweeps, SYN floods, ARP spoofing, ARP scans and storms, IPv6 rogue routers and
+  neighbor spoofing, rogue DHCP servers, ICMP redirects, duplicate IP addresses, impossible (spoofed) source addresses.
+* **Hosts misbehaving:** wide fan-out to many destinations, many unanswered or refused connections, many resets, heavy
+  retransmission, mixed TTLs behind one address, failed-login bursts (FTP, POP3, IMAP, SMTP, HTTP 401), SSH brute force.
+* **Covert channels and exfiltration:** DNS tunneling, unusually large DNS traffic, NXDOMAIN storms, DNS rebinding, ICMP
+  tunnels, regular-interval beaconing to an external address, large one-way uploads.
+* **Weak or wrong encryption:** expired / expiring / not-yet-valid / self-signed / over-long certificates, a certificate that
+  doesn't match the name asked for, legacy TLS, weak ciphers, legacy-only clients, TLS without SNI, protocols running on
+  the wrong port (SSH, HTTP or IRC on 443, ...).
+* **Cleartext:** credentials, Telnet / FTP / POP3 / IMAP / SMTP / IRC in use, login pages and password forms and session
+  cookies over plain HTTP.
+* **Inside decrypted TLS** (with a key log): cookies without `Secure` or `HttpOnly`, secrets placed in URLs.
+* **Your own data:** blocklisted addresses, domains and JA3 fingerprints, and traffic with countries outside your
+  allow-list. Aperture ships no threat or location data; the files are yours (`examples/blocklist.txt`, `examples/geoip.csv`).
+* **Context (info):** flows that wake after long silence, connections open for hours.
+
+`examples/suspicious.pcap` triggers all of them (except the data-driven ones; add `--blocklist` / `--geoip`).
 
 ## What it understands
 
@@ -129,12 +146,12 @@ Adding a platform means implementing `CaptureSource` (and `listInterfaces()`); n
 
 ```
 ctest --test-dir build                                   # unit tests, plus a mutation-fuzz smoke test
-cmake -S . -B build-asan -DPHOTON_SANITIZE=ON && cmake --build build-asan && ctest --test-dir build-asan
-cmake -S . -B build-fuzz -DPHOTON_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ && build-fuzz/fuzz_decode   # libFuzzer, needs clang
+cmake -S . -B build-asan -DAPERTURE_SANITIZE=ON && cmake --build build-asan && ctest --test-dir build-asan
+cmake -S . -B build-fuzz -DAPERTURE_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ && build-fuzz/fuzz_decode   # libFuzzer, needs clang
 build/bench                                              # packets/second for decode and the store (use a Release build)
 ```
 
 ## Security note
 
-Photon shows cleartext passwords and tokens it finds in traffic. Only capture networks you are authorised to monitor.
+Aperture shows cleartext passwords and tokens it finds in traffic. Only capture networks you are authorised to monitor.
 Reverse DNS lookups (`d` twice) send queries from this machine, so they are off by default.

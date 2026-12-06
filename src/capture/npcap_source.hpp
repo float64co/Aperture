@@ -1,7 +1,7 @@
 #pragma once
 #include "capture/capture_source.hpp"
 
-namespace photon {
+namespace aperture {
 
 // Windows capture through Npcap (https://npcap.com). wpcap.dll is loaded at runtime, so building
 // needs no Npcap SDK and the program still starts (with a clear message) if Npcap isn't installed.
@@ -20,4 +20,4 @@ class NpcapSource final : public CaptureSource {
   std::string desc_;
 };
 
-}  // namespace photon
+}  // namespace aperture

@@ -4,7 +4,7 @@
 #include <ctime>
 #include <filesystem>
 
-namespace photon {
+namespace aperture {
 
 bool Recorder::open(const RecorderOptions& opt, std::string& err) {
   close();
@@ -68,4 +68,4 @@ void Recorder::close() {
   active_ = false;
 }
 
-}  // namespace photon
+}  // namespace aperture

@@ -2,7 +2,7 @@
 #include "capture/capture_source.hpp"
 #include "io/pcap_io.hpp"
 
-namespace photon {
+namespace aperture {
 
 // Replays a pcap/pcapng file as fast as the consumer takes it. Works on every platform, needs no privileges.
 class PcapFileSource final : public CaptureSource {
@@ -28,4 +28,4 @@ class PcapFileSource final : public CaptureSource {
   bool done_ = false;
 };
 
-}  // namespace photon
+}  // namespace aperture

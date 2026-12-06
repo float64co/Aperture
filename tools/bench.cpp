@@ -14,21 +14,21 @@ int main() {
 
   auto t0 = clk::now();
   for (int r = 0; r < rounds; ++r)
-    for (auto& f : frames) { photon::PacketInfo i = photon::decode(f.data.data(), f.data.size(), f.data.size()); total += i.proto.size(); bytes += f.data.size(); }
+    for (auto& f : frames) { aperture::PacketInfo i = aperture::decode(f.data.data(), f.data.size(), f.data.size()); total += i.proto.size(); bytes += f.data.size(); }
   double dec = std::chrono::duration<double>(clk::now() - t0).count();
   std::size_t n = static_cast<std::size_t>(rounds) * frames.size();
   std::printf("decode only        : %.2f M packets/s  (%.0f MB/s of frames)  [%zu]\n", static_cast<double>(n) / dec / 1e6, static_cast<double>(bytes) / dec / 1e6, total);
 
-  photon::Store store(200000);
+  aperture::Store store(200000);
   t0 = clk::now();
   std::size_t k = 0;
   for (int r = 0; r < rounds / 4; ++r)
     for (auto& f : frames) {
-      photon::RawPacket raw;
+      aperture::RawPacket raw;
       raw.data = f.data;
       raw.wireLen = static_cast<std::uint32_t>(f.data.size());
       raw.ts = std::chrono::system_clock::time_point{} + std::chrono::microseconds(++k * 50);
-      photon::PacketInfo i = photon::decode(raw.data.data(), raw.data.size(), raw.wireLen);
+      aperture::PacketInfo i = aperture::decode(raw.data.data(), raw.data.size(), raw.wireLen);
       store.add(std::move(raw), std::move(i));
     }
   double add = std::chrono::duration<double>(clk::now() - t0).count();

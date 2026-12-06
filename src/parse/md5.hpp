@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <string>
 
-namespace photon {
+namespace aperture {
 
 inline std::string md5hex(const std::string& msg) {
   static const int s[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9,
@@ -50,4 +50,4 @@ inline std::string md5hex(const std::string& msg) {
   return out;
 }
 
-}  // namespace photon
+}  // namespace aperture

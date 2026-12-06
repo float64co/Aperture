@@ -1,7 +1,7 @@
 #!/bin/sh
 # Re-records tests/fixtures/*.pcap + *.keys from real curl + Go TLS sessions. Needs: go, curl, unshare.
 #   cd tools/tlssrv && go mod init tlssrv && go build -o /tmp/tlssrv .   (once)
-#   unshare -Urn tools/record_fixtures.sh build/photon /tmp/tlssrv tests/fixtures
+#   unshare -Urn tools/record_fixtures.sh build/aperture /tmp/tlssrv tests/fixtures
 # Runs inside an unprivileged user+net namespace, so it needs no root and touches no real interface.
 ip link set lo up
 PH=$1; SRV=$2; OUT=$3
@@ -31,4 +31,6 @@ record tls13_chacha   "" --tlsv1.3 --http1.1 --tls13-ciphers TLS_CHACHA20_POLY13
 record h2_tls13       "" --http2 --tlsv1.3 "$U/hello" "$U/index.html" "$U/data.json" -d 'user=alice&password=hunter2' "$U/login"
 record h2_tls12       "" --http2 --tlsv1.2 --tls-max 1.2 "$U/hello" "$U/gz"
 record http1_post     "" --http1.1 --tlsv1.3 -H 'Authorization: Basic YWxpY2U6aHVudGVyMg==' -d 'user=bob&password=s3cret' "$U/login"
+record tls13_cookies "" --http1.1 --tlsv1.3 "$U/cookie" "$U/hello?token=SECRET123"
+record h2_cookies     "" --http2 --tlsv1.3 "$U/cookie"
 ls -la $OUT

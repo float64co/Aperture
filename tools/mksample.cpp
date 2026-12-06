@@ -8,14 +8,14 @@ int main(int argc, char** argv) {
   if (argc != 2 && argc != 3) { std::cerr << "usage: mksample sample.pcap [suspicious.pcap]\n"; return 2; }
   const auto base = std::chrono::system_clock::time_point{} + std::chrono::seconds(1767268800);  // 2026-01-01 12:00:00 UTC
   auto write = [&](const char* path, const std::vector<sample::Frame>& frames) {
-    photon::PcapWriter w;
+    aperture::PcapWriter w;
     std::string err;
     if (!w.open(path, err)) { std::cerr << err << "\n"; return false; }
     for (auto& f : frames) {
-      photon::RawPacket p;
+      aperture::RawPacket p;
       p.ts = base + std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::duration<double>(f.t));
       p.data = f.data;
-      p.wireLen = static_cast<std::uint32_t>(f.data.size());
+      p.wireLen = f.wire ? f.wire : static_cast<std::uint32_t>(f.data.size());
       w.write(p);
     }
     return true;

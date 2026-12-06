@@ -3,6 +3,7 @@
 #include <array>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 
@@ -119,7 +120,7 @@ inline Bytes tlsServerHello(unsigned version, unsigned cipher) {
   return rec;
 }
 
-// A Certificate handshake whose "certificate" has just the pieces Photon looks at: issuer CN, validity times, subject CN.
+// A Certificate handshake whose "certificate" has just the pieces Aperture looks at: issuer CN, validity times, subject CN.
 // Times are UTCTime strings such as "251231235959".
 inline Bytes tlsCertificate(const std::string& issuerCN, const std::string& notBefore, const std::string& notAfter, const std::string& subjectCN) {
   auto cn = [&](const std::string& n) {
@@ -144,6 +145,39 @@ inline Bytes tlsCertificate(const std::string& issuerCN, const std::string& notB
   put16(rec, unsigned(hs.size()));
   append(rec, hs);
   return rec;
+}
+
+// Rewrites the source MAC's last byte, to model several machines on one LAN.
+inline Bytes withMac(Bytes frame, unsigned id) {
+  frame[11] = std::uint8_t(id);
+  return frame;
+}
+
+inline Bytes addr6(const std::string& groups) {  // "fe80:0:0:0:0:0:0:1" -> 16 bytes (no :: shorthand)
+  Bytes b;
+  unsigned g;
+  const char* p = groups.c_str();
+  while (*p) {
+    g = unsigned(std::strtoul(p, const_cast<char**>(&p), 16));
+    b.push_back(std::uint8_t(g >> 8)); b.push_back(std::uint8_t(g));
+    if (*p == ':') ++p;
+  }
+  return b;
+}
+
+inline Bytes ipv6(std::uint8_t next, const Bytes& src16, const Bytes& dst16, const Bytes& l4, unsigned hop = 64) {
+  Bytes v = {0x60, 0, 0, 0};
+  put16(v, unsigned(l4.size()));
+  v.push_back(next); v.push_back(std::uint8_t(hop));
+  append(v, src16); append(v, dst16); append(v, l4);
+  return eth(0x86dd, v);
+}
+
+// ICMPv6: type, code 0, checksum 0, four bytes of type-specific header, then the body.
+inline Bytes icmp6(const Bytes& src16, const Bytes& dst16, unsigned type, const Bytes& extra4, const Bytes& body) {
+  Bytes m = {std::uint8_t(type), 0, 0, 0};
+  append(m, extra4); append(m, body);
+  return ipv6(58, src16, dst16, m, 255);
 }
 
 inline Bytes udp6(const Bytes& src16, const Bytes& dst16, unsigned sp, unsigned dp, const Bytes& payload) {
@@ -179,6 +213,14 @@ inline Bytes dnsQuery(unsigned id, const std::string& name, unsigned qtype = 1) 
   return d;
 }
 
+inline Bytes dnsResponse(unsigned id, const std::string& name, unsigned rcode) {
+  Bytes d;
+  put16(d, id); put16(d, 0x8180 | rcode); put16(d, 1); put16(d, 0); put16(d, 0); put16(d, 0);
+  append(d, dnsName(name));
+  put16(d, 1); put16(d, 1);
+  return d;
+}
+
 inline Bytes dnsAnswerA(unsigned id, const std::string& name, const std::string& ip) {
   Bytes d;
   put16(d, id); put16(d, 0x8180); put16(d, 1); put16(d, 1); put16(d, 0); put16(d, 0);
@@ -190,9 +232,9 @@ inline Bytes dnsAnswerA(unsigned id, const std::string& name, const std::string&
 }
 
 // A well-formed TLS 1.2/1.3-style ClientHello with SNI, ALPN and supported_versions.
-inline Bytes tlsClientHello(const std::string& sni) {
+inline Bytes tlsClientHelloEx(const std::string& sni, const std::vector<unsigned>& ciphers) {
   Bytes ext;
-  {  // server_name
+  if (!sni.empty()) {  // server_name
     Bytes sn;
     sn.push_back(0); put16(sn, unsigned(sni.size())); append(sn, bytes(sni));
     Bytes lst; put16(lst, unsigned(sn.size())); append(lst, sn);
@@ -216,7 +258,8 @@ inline Bytes tlsClientHello(const std::string& sni) {
   put16(body, 0x0303);
   body.insert(body.end(), 32, 0x11);
   body.push_back(0);
-  put16(body, 6); put16(body, 0x1301); put16(body, 0xc02f); put16(body, 0x002f);
+  put16(body, unsigned(ciphers.size() * 2));
+  for (unsigned c : ciphers) put16(body, c);
   body.push_back(1); body.push_back(0);
   put16(body, unsigned(ext.size()));
   append(body, ext);
@@ -227,5 +270,7 @@ inline Bytes tlsClientHello(const std::string& sni) {
   append(rec, hs);
   return rec;
 }
+
+inline Bytes tlsClientHello(const std::string& sni) { return tlsClientHelloEx(sni, {0x1301, 0xc02f, 0x002f}); }
 
 }  // namespace pb

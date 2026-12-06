@@ -2,7 +2,7 @@
 
 #include <algorithm>
 
-namespace photon {
+namespace aperture {
 namespace {
 
 struct Seg {
@@ -132,4 +132,4 @@ Stream followStream(const Store& store, std::uint32_t flowId) {
   return s;
 }
 
-}  // namespace photon
+}  // namespace aperture

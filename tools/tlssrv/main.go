@@ -22,8 +22,8 @@ func cert(notAfter time.Time, selfSigned bool) tls.Certificate {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	t := x509.Certificate{
 		SerialNumber: big.NewInt(42),
-		Subject:      pkix.Name{CommonName: "photon.test", Organization: []string{"Float64 Test"}},
-		DNSNames:     []string{"photon.test", "www.photon.test"},
+		Subject:      pkix.Name{CommonName: "aperture.test", Organization: []string{"Float64 Test"}},
+		DNSNames:     []string{"aperture.test", "www.aperture.test"},
 		NotBefore:    time.Now().Add(-24 * time.Hour),
 		NotAfter:     notAfter,
 		KeyUsage:     x509.KeyUsageDigitalSignature,
@@ -43,11 +43,11 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/hello", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprintf(w, "hello from photon test server, proto=%s\n", r.Proto)
+		fmt.Fprintf(w, "hello from aperture test server, proto=%s\n", r.Proto)
 	})
 	mux.HandleFunc("/index.html", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html")
-		io.WriteString(w, "<html><body><h1>Photon</h1><p>secret dashboard</p></body></html>")
+		io.WriteString(w, "<html><body><h1>Aperture</h1><p>secret dashboard</p></body></html>")
 	})
 	mux.HandleFunc("/data.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -58,10 +58,16 @@ func main() {
 		w.Header().Set("Content-Type", "text/plain")
 		fmt.Fprintf(w, "got %d bytes\n", len(b))
 	})
+	mux.HandleFunc("/cookie", func(w http.ResponseWriter, r *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "sessionid", Value: "abc123", Path: "/"})                           // no Secure, no HttpOnly
+		http.SetCookie(w, &http.Cookie{Name: "sid", Value: "safe", Path: "/", Secure: true, HttpOnly: true}) // done right
+		http.SetCookie(w, &http.Cookie{Name: "theme", Value: "dark", Path: "/"})                                 // harmless
+		io.WriteString(w, "cookies set\n")
+	})
 	mux.HandleFunc("/gz", func(w http.ResponseWriter, r *http.Request) {
 		var buf bytes.Buffer
 		z := gzip.NewWriter(&buf)
-		z.Write(bytes.Repeat([]byte("compressed photon payload line\n"), 20))
+		z.Write(bytes.Repeat([]byte("compressed aperture payload line\n"), 20))
 		z.Close()
 		w.Header().Set("Content-Type", "text/plain")
 		w.Header().Set("Content-Encoding", "gzip")

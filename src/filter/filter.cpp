@@ -8,7 +8,7 @@
 #include "parse/addr.hpp"
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 std::string lower(std::string s) {
@@ -245,6 +245,14 @@ class Parser {
 
     if (k == "true" || k == "all" || k == "any") return mk(FNode::True);
     if (k == "marked") return mk(FNode::Marked);
+    if (k == "country" || k == "asn") {
+      auto n = mk(k == "country" ? FNode::Country : FNode::Asn);
+      std::string v;
+      if (!wantWord(v, k == "country" ? "a two-letter country code, e.g. US" : "an AS number, e.g. 15169")) return nullptr;
+      if (k == "country") { for (auto& c : v) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c))); n->text = v; }
+      else { n->text = lower(v); if (n->text.rfind("as", 0) == 0) n->text = n->text.substr(2); }
+      return n;
+    }
     if (k == "comment") {
       auto n = mk(FNode::Comment);
       if (cur().type == Tok::Str) n->text = lower(next().text);
@@ -403,6 +411,11 @@ bool eval(const FNode& n, const FilterTarget& t) {
     case FNode::Flag: return i.ipProto == 6 && (i.tcpFlags & n.lo) == n.lo;
     case FNode::Flow: return t.flowId == n.lo;
     case FNode::Marked: return t.marked;
+    case FNode::Country:
+    case FNode::Asn: {
+      const auto& f = n.kind == FNode::Country ? t.countryOf : t.asnOf;
+      return f && i.ipProto >= 0 && (f(i.src) == n.text || f(i.dst) == n.text);
+    }
     case FNode::Comment: return t.comment && !t.comment->empty() && (n.text.empty() || icontains(*t.comment, n.text));
     case FNode::Expert: {
       if (!t.expert || t.expert->empty()) return false;
@@ -455,4 +468,4 @@ std::vector<Preset> loadPresets(const std::string& path, std::vector<std::string
   return out;
 }
 
-}  // namespace photon
+}  // namespace aperture

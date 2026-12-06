@@ -9,7 +9,7 @@
 #include "parse/analyze.hpp"
 #include "parse/format.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using crypto::Bytes;
@@ -356,4 +356,4 @@ TlsDecrypted decryptFlow(const Store& store, const KeyLog& keys, std::uint32_t f
   return decryptStreams(ra.dir, keys);
 }
 
-}  // namespace photon
+}  // namespace aperture

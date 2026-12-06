@@ -10,7 +10,7 @@
 #include "parse/format.hpp"
 #include "parse/md5.hpp"
 
-namespace photon {
+namespace aperture {
 namespace {
 
 using namespace fmt;
@@ -139,7 +139,7 @@ bool analyzeDns(const u8* m, std::size_t n, PacketInfo& p) {
     if (!dnsName(m, n, off, name) || off + 4 > n) return false;
     std::string q = name + "  " + dnsType(be16(m + off));
     off += 4;
-    if (i == 0) firstQ = q;
+    if (i == 0) { firstQ = q; p.dnsName = name; }
     notes.push_back("  Question: " + q);
   }
   std::string answers;
@@ -173,6 +173,7 @@ bool analyzeDns(const u8* m, std::size_t n, PacketInfo& p) {
 
   bool mdns = p.sport == 5353 || p.dport == 5353;
   p.proto = mdns ? "mDNS" : "DNS";
+  p.dnsRcode = qr ? static_cast<int>(rcode) : -1;
   p.notes.push_back(std::string(mdns ? "mDNS " : "DNS ") + (qr ? "response" : "query") + "  id 0x" + hex(id, 4) +
                     "  opcode " + num(opcode) + (qr ? std::string("  rcode ") + (rcode < 6 ? rc[rcode] : num(rcode).c_str()) : ""));
   p.notes.push_back("  counts: " + num(qd) + " question, " + num(an) + " answer, " + num(ns) + " authority, " + num(ar) + " additional");
@@ -218,10 +219,27 @@ std::size_t analyzeHttp(const u8* d, std::size_t n, PacketInfo& p, const char* n
       p.summary = line;
       p.notes.push_back(std::string(name) + (resp ? " response" : " request") + " (cleartext!)");
       p.notes.push_back("  " + line);
+      if (!resp) {  // does the request target look like a login page?
+        std::string target = line.substr(0, line.rfind(' '));
+        for (auto& ch : target) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        for (const char* k : {"/login", "/signin", "/sign-in", "/logon", "/wp-login", "/session", "/auth", "/account/login", "/admin"})
+          if (target.find(k) != std::string::npos) p.httpLogin = true;
+      }
     } else {
       if (shown++ < 20) p.notes.push_back("  " + line);
       std::string low = line;
       for (auto& ch : low) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (!resp && low.rfind("cookie: ", 0) == 0) {  // cookie names that look like a session
+        for (std::size_t cp = 8; cp < low.size();) {
+          std::size_t semi = low.find(';', cp), eq = low.find('=', cp);
+          std::string nm = low.substr(cp, std::min(eq, semi == std::string::npos ? low.size() : semi) - cp);
+          for (const char* k : {"sess", "sid", "token", "auth", "jwt", "login", "remember"})
+            if (nm.find(k) != std::string::npos) p.httpSessionCookie = true;
+          if (semi == std::string::npos) break;
+          cp = semi + 1;
+          while (cp < low.size() && low[cp] == ' ') ++cp;
+        }
+      }
       for (const char* h : {"authorization: ", "proxy-authorization: "}) {
         std::size_t hl = std::strlen(h);
         if (low.rfind(h, 0) != 0) continue;
@@ -507,7 +525,14 @@ void tlsClientHello(const u8* b, std::size_t n, PacketInfo& p) {
   std::vector<unsigned> cl;
   for (unsigned x : ciphers) if (!isGrease(x)) cl.push_back(x);
   std::string ja3 = std::to_string(cv) + "," + join(cl) + "," + join(exts) + "," + join(curves) + "," + join(pfs);
-  p.notes.push_back("  JA3 fingerprint: " + md5hex(ja3));
+  p.ja3 = md5hex(ja3);
+  p.notes.push_back("  JA3 fingerprint: " + p.ja3);
+  p.clientHello = true;
+  bool modern = false;
+  for (unsigned x : cl)
+    modern |= (x >= 0x1301 && x <= 0x1303) || x == 0xc02b || x == 0xc02c || x == 0xc02f || x == 0xc030 || x == 0xcca8 || x == 0xcca9 ||
+              x == 0x009c || x == 0x009d || x == 0x009e || x == 0x009f;
+  p.clientLegacyOnly = !cl.empty() && !modern;
 }
 
 void tlsServerHello(const u8* b, std::size_t n, PacketInfo& p) {
@@ -570,6 +595,7 @@ void tlsCertificate(const u8* b, std::size_t n, std::size_t fullLen, PacketInfo&
     p.notes.push_back("  CN: " + cns[0]);
     p.summary = "Certificate  " + cns[0];
   }
+  p.certSans = sans;
   if (!sans.empty()) {
     std::string s;
     for (std::size_t i = 0; i < sans.size() && i < 12; ++i) s += sans[i] + " ";
@@ -774,6 +800,8 @@ void analyze(const u8* f, std::size_t n, std::size_t wireLen, PacketInfo& p) {
 
 void analyzeTlsHandshake(const u8* body, std::size_t n, PacketInfo& p) { tlsHandshakeMessages(body, n, p, true); }
 
+std::string classifyAddress(const std::string& ip) { return classify(ip); }
+
 void scanFormCredentials(const std::string& body, PacketInfo& p) { scanFormCreds(body, p); }
 
 void analyzePayload(const u8* pl, std::size_t pn, PacketInfo& p) {
@@ -798,6 +826,12 @@ void analyzePayload(const u8* pl, std::size_t pn, PacketInfo& p) {
     wantStrings = false;
   } else if (p.ipProto == 6 && looksHttp(pl, pn)) {
     textOff = analyzeHttp(pl, pn, p, "HTTP");
+    if (startsWith(pl, pn, "HTTP/") && textOff < pn) {  // a password field in a page served over HTTP
+      std::string body(reinterpret_cast<const char*>(pl + textOff), std::min<std::size_t>(pn - textOff, 8192));
+      for (auto& ch : body) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+      if (body.find("type=\"password\"") != std::string::npos || body.find("type='password'") != std::string::npos || body.find("type=password") != std::string::npos)
+        p.httpPasswordForm = true;
+    }
     if (!startsWith(pl, pn, "HTTP/") && textOff < pn)
       scanFormCreds(std::string(reinterpret_cast<const char*>(pl + textOff), std::min<std::size_t>(pn - textOff, 4096)), p);
     // query-string secrets, e.g. GET /login?user=a&password=b
@@ -837,4 +871,4 @@ void analyzePayload(const u8* pl, std::size_t pn, PacketInfo& p) {
   for (auto& c : p.credentials) p.notes.push_back("!! CLEARTEXT CREDENTIAL (" + c.kind + "): " + c.detail);
 }
 
-}  // namespace photon
+}  // namespace aperture

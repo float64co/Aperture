@@ -2,7 +2,7 @@
 
 #include "parse/decode.hpp"
 
-namespace photon {
+namespace aperture {
 
 std::vector<std::string> hexdump(const std::uint8_t* d, std::size_t n) {
   std::vector<std::string> out;
@@ -30,4 +30,4 @@ std::vector<std::string> hexdump(const std::uint8_t* d, std::size_t n) {
   return out;
 }
 
-}  // namespace photon
+}  // namespace aperture

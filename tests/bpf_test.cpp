@@ -9,7 +9,7 @@
 using namespace pb;
 
 // Minimal classic-BPF VM: only the opcodes our compiler emits.
-static std::uint32_t run(const std::vector<photon::BpfInsn>& p, const Bytes& pkt) {
+static std::uint32_t run(const std::vector<aperture::BpfInsn>& p, const Bytes& pkt) {
   if (p.empty()) return 262144;
   std::uint32_t A = 0, X = 0;
   std::size_t pc = 0;
@@ -65,15 +65,15 @@ int main() {
   int checked = 0;
   for (auto e : exprs) {
     std::string err;
-    auto f = photon::Filter::compile(e, err);
+    auto f = aperture::Filter::compile(e, err);
     assert(f);
-    photon::BpfProgram prog;
-    bool ok = photon::compileBpf(*f, prog, err);
+    aperture::BpfProgram prog;
+    bool ok = aperture::compileBpf(*f, prog, err);
     assert(ok);
     assert(prog.exact);  // every expression above must be fully pushable
     for (auto& raw : pkts) {
-      auto info = photon::decode(raw.data(), raw.size());
-      photon::FilterTarget t;
+      auto info = aperture::decode(raw.data(), raw.size());
+      aperture::FilterTarget t;
       t.info = &info; t.data = raw.data(); t.len = raw.size(); t.wireLen = static_cast<std::uint32_t>(raw.size());
       bool user = f->matches(t);
       bool kern = run(prog.insns, raw) != 0;
@@ -89,31 +89,31 @@ int main() {
   // Over-approximation: userspace-only terms must never make the kernel reject something userspace accepts.
   for (auto e : {"dns", "http and port 80", "contains \"x\"", "tcp and contains \"x\"", "not dns", "(tls or dns) and tcp", "host example.com"}) {
     std::string err;
-    auto f = photon::Filter::compile(e, err);
-    photon::BpfProgram prog;
-    assert(photon::compileBpf(*f, prog, err));
+    auto f = aperture::Filter::compile(e, err);
+    aperture::BpfProgram prog;
+    assert(aperture::compileBpf(*f, prog, err));
     assert(!prog.exact);
     for (auto& raw : pkts) {
-      auto info = photon::decode(raw.data(), raw.size());
-      photon::FilterTarget t;
+      auto info = aperture::decode(raw.data(), raw.size());
+      aperture::FilterTarget t;
       t.info = &info; t.data = raw.data(); t.len = raw.size(); t.wireLen = static_cast<std::uint32_t>(raw.size());
       if (f->matches(t)) assert(run(prog.insns, raw) != 0);
     }
   }
   {
     std::string err;
-    auto f = photon::Filter::compile("tcp and contains \"x\"", err);
-    photon::BpfProgram prog;
-    photon::compileBpf(*f, prog, err);
+    auto f = aperture::Filter::compile("tcp and contains \"x\"", err);
+    aperture::BpfProgram prog;
+    aperture::compileBpf(*f, prog, err);
     assert(prog.pushed == 1 && prog.total == 2 && !prog.insns.empty());  // tcp pushed, contains kept in userspace
   }
   for (const char* file : {"capture-filters.txt"}) {
     std::vector<std::string> errs;
-    for (auto& p : photon::loadPresets(std::string(PHOTON_EXAMPLES_DIR) + "/" + file, errs)) {
+    for (auto& p : aperture::loadPresets(std::string(APERTURE_EXAMPLES_DIR) + "/" + file, errs)) {
       std::string err;
-      auto f = photon::Filter::compile(p.expr, err);
-      photon::BpfProgram prog;
-      if (!photon::compileBpf(*f, prog, err)) { std::cerr << p.name << ": " << err << "\n"; std::abort(); }
+      auto f = aperture::Filter::compile(p.expr, err);
+      aperture::BpfProgram prog;
+      if (!aperture::compileBpf(*f, prog, err)) { std::cerr << p.name << ": " << err << "\n"; std::abort(); }
       assert(prog.exact && !prog.insns.empty());  // the capture-filter examples must truly run in the kernel
     }
   }

@@ -10,7 +10,7 @@
 #include "parse/decode.hpp"
 #include "sample_traffic.hpp"
 
-using namespace photon;
+using namespace aperture;
 
 static RawPacket mk(const pb::Bytes& b, double t) {
   RawPacket p;
@@ -129,11 +129,11 @@ int main() {
   Stream ircS = followStream(st, irc->id);
   std::string ircAll;
   for (auto& ch : ircS.chunks) ircAll += ch.data;
-  assert(ircAll.find("JOIN #photon") != std::string::npos && ircAll.find("hello alice") != std::string::npos);
+  assert(ircAll.find("JOIN #aperture") != std::string::npos && ircAll.find("hello alice") != std::string::npos);
   assert(followStream(st, 0).chunks.empty());
 
   // ---- pcap round trip + pcapng ---------------------------------------------------------
-  std::string path = std::string(PHOTON_TMP_DIR) + "/roundtrip.pcap";
+  std::string path = std::string(APERTURE_TMP_DIR) + "/roundtrip.pcap";
   {
     PcapWriter w;
     assert(w.open(path, err));
@@ -151,7 +151,7 @@ int main() {
   assert(n == st.packets().size());
   {
     PcapReader bad;
-    assert(!bad.open(std::string(PHOTON_TMP_DIR) + "/does-not-exist.pcap", err));
+    assert(!bad.open(std::string(APERTURE_TMP_DIR) + "/does-not-exist.pcap", err));
   }
   {  // minimal pcapng: SHB + IDB + one EPB, little endian, default microsecond resolution
     auto le32 = [](pb::Bytes& v, std::uint32_t x) { for (int i = 0; i < 4; ++i) v.push_back(std::uint8_t(x >> (8 * i))); };
@@ -167,7 +167,7 @@ int main() {
     ng.insert(ng.end(), frame.begin(), frame.end());
     ng.resize(ng.size() + (padded - frame.size()), 0);
     le32(ng, blen);
-    std::string ngPath = std::string(PHOTON_TMP_DIR) + "/test.pcapng";
+    std::string ngPath = std::string(APERTURE_TMP_DIR) + "/test.pcapng";
     FILE* f = std::fopen(ngPath.c_str(), "wb");
     std::fwrite(ng.data(), 1, ng.size(), f);
     std::fclose(f);
@@ -181,7 +181,7 @@ int main() {
 
   // ---- pcapng writer keeps comments; recorder rotates and keeps a ring ----------------------
   {
-    std::string ngp = std::string(PHOTON_TMP_DIR) + "/comments.pcapng";
+    std::string ngp = std::string(APERTURE_TMP_DIR) + "/comments.pcapng";
     {
       AnyWriter w;
       assert(w.open(ngp, err));
@@ -204,7 +204,7 @@ int main() {
     assert(k == 5);
 
     namespace fs = std::filesystem;
-    fs::path dir = fs::path(PHOTON_TMP_DIR) / "recorder-test";
+    fs::path dir = fs::path(APERTURE_TMP_DIR) / "recorder-test";
     fs::remove_all(dir);
     fs::create_directories(dir);
     RecorderOptions ro;
