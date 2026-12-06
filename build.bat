@@ -1,6 +1,9 @@
 @echo off
 rem ============================================================================
 rem  Aperture: Windows build.   Usage:  build.bat [Release|Debug] [clean]
+rem                            build.bat install      (build, then install for all users)
+rem                            build.bat uninstall
+rem                    install and uninstall need an Administrator console.
 rem
 rem  Produces  dist\aperture.exe  (static, no DLLs to ship) plus dist\examples.
 rem  Needs:  CMake, Visual Studio 2019 or newer with the "Desktop development
@@ -15,11 +18,21 @@ cd /d "%~dp0"
 
 set "CONFIG=Release"
 set "CLEAN=0"
+set "ACTION=build"
+set "DEST=%ProgramFiles%\Aperture"
 for %%A in (%*) do (
   if /I "%%A"=="Debug" set "CONFIG=Debug"
   if /I "%%A"=="Release" set "CONFIG=Release"
   if /I "%%A"=="clean" set "CLEAN=1"
+  if /I "%%A"=="install" set "ACTION=install"
+  if /I "%%A"=="uninstall" set "ACTION=uninstall"
 )
+if "%ACTION%"=="build" goto :startbuild
+if not exist tools\winpath.ps1 goto :noscript
+net session >nul 2>nul
+if errorlevel 1 goto :noadmin
+if "%ACTION%"=="uninstall" goto :uninstall
+:startbuild
 set "RUNTIME=MultiThreaded"
 if /I "%CONFIG%"=="Debug" set "RUNTIME=MultiThreadedDebug"
 set "BUILD=build-win"
@@ -79,6 +92,20 @@ xcopy /E /I /Y /Q examples dist\examples >nul
 
 echo.
 echo [aperture] Built dist\aperture.exe
+if not "%ACTION%"=="install" goto :report
+
+rem ---- install for all users ---------------------------------------------------------
+if not exist "%DEST%" mkdir "%DEST%"
+copy /Y dist\aperture.exe "%DEST%\aperture.exe" >nul
+if errorlevel 1 goto :fail
+xcopy /E /I /Y /Q dist\examples "%DEST%\examples" >nul
+if errorlevel 1 goto :fail
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\winpath.ps1 add "%DEST%" || goto :fail
+echo [aperture] Installed to "%DEST%". Open a new console and run:  aperture
+echo [aperture] Live capture needs Npcap and a console started as Administrator.
+if not exist "%SystemRoot%\System32\Npcap\wpcap.dll" echo [aperture] Npcap is not installed: https://npcap.com
+exit /b 0
+:report
 if not exist "%SystemRoot%\System32\Npcap\wpcap.dll" (
   echo [aperture] Npcap is not installed. Live capture needs it: https://npcap.com
   echo [aperture] You can still open capture files:  dist\aperture.exe -r dist\examples\sample.pcap
@@ -86,6 +113,24 @@ if not exist "%SystemRoot%\System32\Npcap\wpcap.dll" (
 echo [aperture] Live capture: run from a console started as Administrator, e.g.  dist\aperture.exe
 exit /b 0
 
+:uninstall
+powershell -NoProfile -ExecutionPolicy Bypass -File tools\winpath.ps1 remove "%DEST%" || goto :unfail
+if exist "%DEST%\aperture.exe" del /f /q "%DEST%\aperture.exe"
+if exist "%DEST%\aperture.exe" goto :unfail
+if exist "%DEST%\examples" rmdir /s /q "%DEST%\examples"
+if exist "%DEST%" rmdir "%DEST%"
+echo [aperture] Uninstalled.
+exit /b 0
+
+:noadmin
+echo [aperture] %ACTION% needs a console started as Administrator.
+exit /b 1
+:noscript
+echo [aperture] tools\winpath.ps1 is missing. Copy it into this checkout and run this again.
+exit /b 1
+:unfail
+echo [aperture] Uninstall failed. Is aperture still running?
+exit /b 1
 :nocmake
 echo [aperture] CMake was not found on PATH. Install it from https://cmake.org/download/ and run this again.
 exit /b 1

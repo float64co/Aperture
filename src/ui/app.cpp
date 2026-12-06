@@ -198,6 +198,14 @@ struct App {
     if (const char* e = std::getenv("APERTURE_PRESETS")) cands.push_back(e);
     if (const char* h = std::getenv("HOME")) cands.push_back(std::string(h) + "/.config/aperture/filters.txt");
     cands.push_back("examples/filters.txt");
+#ifdef _WIN32
+    // An installed copy keeps its examples next to the .exe.
+    char* exe = nullptr;
+    if (_get_pgmptr(&exe) == 0 && exe) {
+      const std::string path = exe;
+      cands.push_back(path.substr(0, path.find_last_of("\\/") + 1) + "examples/filters.txt");
+    }
+#endif
     cands.push_back("/usr/local/share/aperture/examples/filters.txt");
     cands.push_back("/usr/share/aperture/examples/filters.txt");
     for (auto& c : cands) {

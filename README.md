@@ -15,6 +15,25 @@ On WSL2 you only see traffic on the WSL virtual network (`eth0`), not the Window
 
 ![Aperture showing a live capture: colour-coded packet list, the View menu open, and the hex dump and analysis panels for the selected packet](screenshot.png)
 
+## Installing for all users
+
+Linux:
+
+```
+./install.sh              # build as you, then install into /usr/local (asks for sudo)
+./install.sh uninstall
+```
+
+Everyone can run `aperture` to read capture files. Live capture without sudo is limited to the `aperture` group, because
+those users can see all of the machine's traffic. Add someone with `sudo usermod -aG aperture NAME`, then have them log in again.
+
+Windows, from an Administrator console:
+
+```
+build.bat install         REM into %ProgramFiles%\Aperture, added to the system PATH
+build.bat uninstall
+```
+
 ## Building on Windows
 
 ```
