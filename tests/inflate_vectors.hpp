@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Generated with Python's gzip/zlib; see tests/inflate_test.cpp.
 #pragma once
 struct InflateCase { const char* name; const char* gzipHex; const char* zlibHex; const char* rawDeflateHex; unsigned long size; const char* sha256; };

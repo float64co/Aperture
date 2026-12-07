@@ -1,3 +1,5 @@
+# (C) Float64 2016 MIT license
+
 # Add or remove a folder on the system PATH. Used by build.bat install / uninstall.
 param([ValidateSet('add', 'remove')][string]$Action, [string]$Dir)
 $ErrorActionPreference = 'Stop'

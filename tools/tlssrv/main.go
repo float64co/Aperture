@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Command tlssrv is a throwaway TLS server used by record_fixtures.sh to produce
+// the recorded sessions the decryption tests replay. It writes its session
+// secrets to a key log, so never use it for anything real.
 package main
 
 import (
@@ -18,6 +23,7 @@ import (
 	"time"
 )
 
+// cert creates a certificate in memory with the given expiry.
 func cert(notAfter time.Time, selfSigned bool) tls.Certificate {
 	k, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	t := x509.Certificate{
@@ -33,6 +39,7 @@ func cert(notAfter time.Time, selfSigned bool) tls.Certificate {
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k}
 }
 
+// main parses the flags and serves until killed.
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8443", "listen address")
 	plain := flag.Bool("plain", false, "serve plain HTTP/1.1")

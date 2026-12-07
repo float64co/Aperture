@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // HPACK (RFC 7541) header decompression for HTTP/2.
 #include <cstdint>
@@ -8,8 +9,11 @@
 
 namespace aperture {
 
+// Header is a name and a value.
 using Header = std::pair<std::string, std::string>;
 
+// HpackDecoder keeps the dynamic table for one direction of one connection, so
+// blocks must be fed to it in order and none skipped.
 class HpackDecoder {
  public:
   explicit HpackDecoder(std::size_t maxTableSize = 4096) : max_(maxTableSize), limit_(maxTableSize) {}

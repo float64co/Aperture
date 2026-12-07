@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Small ncurses building blocks shared by the views.
 #include <cstdint>

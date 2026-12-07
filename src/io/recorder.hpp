@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Capture to disk, optionally rotating (like tcpdump -C/-G/-W): a new file after N bytes or N seconds,
 // keeping at most M files (a ring), so a long unattended capture cannot fill the disk.

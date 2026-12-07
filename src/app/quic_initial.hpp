@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // QUIC Initial packets are encrypted with keys anyone can derive from the connection ID (RFC 9001 section 5.2),
 // so a passive observer can read the TLS ClientHello inside: server name, ALPN, versions.
@@ -8,11 +9,14 @@
 
 namespace aperture {
 
+// QuicHello is what the ClientHello revealed.
 struct QuicHello {
   std::string sni;
   std::vector<std::string> notes;  // lines describing the decoded ClientHello
 };
 
+// QuicInitialTracker collects each connection's ClientHello, which may be split
+// over several packets and arrive out of order.
 class QuicInitialTracker {
  public:
   enum class Result {

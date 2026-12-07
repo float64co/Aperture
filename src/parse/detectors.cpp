@@ -1,3 +1,11 @@
+// (C) Float64 2016 MIT license
+
+// Implementations of the protocol recognisers declared in detectors.hpp.
+//
+// All of them follow the same contract: return false without touching p if the
+// payload is not theirs; otherwise set proto, summary and notes, and return true.
+// Every length taken from the wire is checked before it is used.
+
 #include "parse/detectors.hpp"
 
 #include <algorithm>
@@ -11,8 +19,10 @@ namespace {
 
 using namespace fmt;
 
+// num is shorthand for std::to_string in the string building below.
 std::string num(unsigned long v) { return std::to_string(v); }
 
+// upper returns an ASCII upper-cased copy, for case-insensitive commands.
 std::string upper(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   return s;
@@ -22,6 +32,11 @@ std::string upper(std::string s) {
 
 // ---- QUIC -----------------------------------------------------------------
 
+// analyzeQuic recognises QUIC on UDP port 443.
+//
+// A long header (high bit set) is used during the handshake and carries the
+// version and connection ids. A short header means established, encrypted data,
+// about which nothing more can be said.
 bool analyzeQuic(const u8* d, std::size_t n, PacketInfo& p) {
   if (p.ipProto != 17 || (p.sport != 443 && p.dport != 443) || n < 6) return false;
   if (d[0] & 0x80) {  // long header
@@ -52,6 +67,8 @@ bool analyzeQuic(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- NTP ------------------------------------------------------------------
 
+// analyzeNtp decodes the fixed NTP header: version, mode, stratum and the
+// reference clock id.
 bool analyzeNtp(const u8* d, std::size_t n, PacketInfo& p) {
   if (p.ipProto != 17 || (p.sport != 123 && p.dport != 123) || n < 48) return false;
   unsigned li = d[0] >> 6, vn = (d[0] >> 3) & 7, mode = d[0] & 7;
@@ -69,6 +86,8 @@ bool analyzeNtp(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- HTTP/2 ---------------------------------------------------------------
 
+// analyzeHttp2 recognises the cleartext (h2c) connection preface and lists the
+// frames that follow it. HTTP/2 inside TLS is handled by app/ after decryption.
 bool analyzeHttp2(const u8* d, std::size_t n, PacketInfo& p) {
   static const char pre[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
   const std::size_t pl = sizeof pre - 1;
@@ -93,6 +112,8 @@ bool analyzeHttp2(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- SMB ------------------------------------------------------------------
 
+// analyzeSmb names the SMB command. SMB2 and later start with 0xFE "SMB"; the
+// obsolete SMB1 starts with 0xFF "SMB".
 bool analyzeSmb(const u8* d, std::size_t n, PacketInfo& p) {
   if (p.ipProto != 6 || (p.sport != 445 && p.dport != 445 && p.sport != 139 && p.dport != 139) || n < 8) return false;
   if (d[0] != 0 || !(d[5] == 'S' && d[6] == 'M' && d[7] == 'B') || !(d[4] == 0xff || d[4] == 0xfe)) return false;
@@ -117,6 +138,9 @@ bool analyzeSmb(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- MQTT -----------------------------------------------------------------
 
+// analyzeMqtt decodes the MQTT control packet type and, for CONNECT, PUBLISH and
+// (UN)SUBSCRIBE, the interesting strings. A CONNECT with a username is recorded
+// as a cleartext credential.
 bool analyzeMqtt(const u8* d, std::size_t n, PacketInfo& p) {
   if (p.ipProto != 6 || (p.sport != 1883 && p.dport != 1883) || n < 2) return false;
   unsigned type = d[0] >> 4;
@@ -181,6 +205,10 @@ bool analyzeMqtt(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- Line protocols: FTP / POP3 / SMTP / IMAP / Telnet ---------------------
 
+// analyzeLineProto handles the old text protocols, picked by well-known port.
+//
+// These send everything, passwords included, in the clear, so besides showing
+// the lines it pulls out login commands as credentials.
 bool analyzeLineProto(const u8* d, std::size_t n, PacketInfo& p) {
   if (p.ipProto != 6 || n == 0) return false;
   auto isPort = [&](unsigned x) { return p.sport == x || p.dport == x; };

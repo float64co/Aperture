@@ -1,3 +1,13 @@
+// (C) Float64 2016 MIT license
+
+// The link, network and transport layers.
+//
+// Each decodeXxx function receives a pointer to the start of its own header and
+// the number of bytes left. It appends one or more human-readable lines to
+// PacketInfo::detail, records the raw facts, and hands the rest to the next
+// layer. Offsets are kept relative to the start of the frame so that callers can
+// find the payload again later.
+
 #include "parse/decode.hpp"
 
 #include "parse/analyze.hpp"
@@ -8,6 +18,7 @@ namespace {
 
 using namespace fmt;
 
+// tcpFlagNames renders the TCP flag byte as "SYN,ACK", or "none".
 std::string tcpFlagNames(unsigned f) {
   static const struct { unsigned bit; const char* name; } names[] = {
       {0x02, "SYN"}, {0x10, "ACK"}, {0x01, "FIN"}, {0x04, "RST"}, {0x08, "PSH"}, {0x20, "URG"}};
@@ -17,6 +28,8 @@ std::string tcpFlagNames(unsigned f) {
   return s.empty() ? "none" : s;
 }
 
+// decodeL4 decodes the transport header (TCP, UDP, ICMP or ICMPv6) and records
+// where the payload begins.
 // d points at the L4 header, n bytes remain, off is d's offset within the frame.
 void decodeL4(unsigned ipProto, const u8* d, std::size_t n, std::size_t off, PacketInfo& p, bool v6) {
   auto num = [](unsigned v) { return std::to_string(v); };
@@ -76,6 +89,8 @@ void decodeL4(unsigned ipProto, const u8* d, std::size_t n, std::size_t off, Pac
   }
 }
 
+// decodeIPv4 decodes an IPv4 header. Only the first fragment of a datagram
+// carries a transport header, so later fragments stop here.
 void decodeIPv4(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
   if (n < 20) { p.proto = "IPv4"; p.summary = "truncated IPv4"; return; }
   std::size_t ihl = (d[0] & 0x0f) * 4u;
@@ -104,6 +119,7 @@ void decodeIPv4(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
   decodeL4(d[9], d + ihl, n - ihl, off + ihl, p, false);
 }
 
+// decodeIPv6 decodes the fixed 40-byte IPv6 header.
 void decodeIPv6(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
   if (n < 40) { p.proto = "IPv6"; p.summary = "truncated IPv6"; return; }
   std::size_t pl = be16(d + 4);
@@ -117,6 +133,7 @@ void decodeIPv6(const u8* d, std::size_t n, std::size_t off, PacketInfo& p) {
   decodeL4(d[6], d + 40, n - 40, off + 40, p, true);  // extension headers not walked yet
 }
 
+// decodeArp decodes an Ethernet/IPv4 ARP request or reply.
 void decodeArp(const u8* d, std::size_t n, PacketInfo& p) {
   p.proto = "ARP";
   if (n < 28) { p.summary = "truncated ARP"; return; }
@@ -132,6 +149,8 @@ void decodeArp(const u8* d, std::size_t n, PacketInfo& p) {
 
 }  // namespace
 
+// decode is the entry point: Ethernet first (with at most one 802.1Q tag), then
+// dispatch on the EtherType, then application-level analysis.
 PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen) {
   PacketInfo p;
   if (n < 14) { p.proto = "?"; p.summary = "truncated frame"; return p; }

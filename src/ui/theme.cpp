@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Colour themes. A theme assigns a colour and weight to each protocol category.
+
 #include "ui/theme.hpp"
 
 #include "ui/curses_compat.hpp"
@@ -5,6 +9,7 @@
 namespace aperture {
 namespace {
 
+// Style and Theme are the table's row types.
 struct Style { short fg; int attr; };
 struct Theme { const char* name; Style cat[static_cast<int>(Cat::Count)]; };
 
@@ -26,6 +31,7 @@ int gActive = 0;
 
 }  // namespace
 
+// categorize picks a packet's category. A TCP reset stands out on its own.
 Cat categorize(const PacketInfo& i) {
   const std::string& p = i.proto;
   if (p == "TCP") return (i.tcpFlags & 0x04) ? Cat::Rst : Cat::Tcp;
@@ -39,14 +45,17 @@ Cat categorize(const PacketInfo& i) {
   return Cat::Other;
 }
 
+// catLabel names a category in the legend.
 const char* catLabel(Cat c) {
   static const char* n[] = {"TCP", "HTTP/apps", "TLS/QUIC", "UDP", "DNS/DHCP", "ICMP", "ARP", "RST", "IRC", "other"};
   return n[static_cast<int>(c)];
 }
 
+// themeCount and themeName describe the table below.
 int themeCount() { return static_cast<int>(sizeof kThemes / sizeof *kThemes); }
 const char* themeName(int i) { return kThemes[i % themeCount()].name; }
 
+// applyTheme (re)defines the colour pairs.
 void applyTheme(int index) {
   gActive = index % themeCount();
   init_pair(kBrand, COLOR_WHITE, COLOR_BLACK);
@@ -60,6 +69,7 @@ void applyTheme(int index) {
     init_pair(static_cast<short>(kCatBase + c), kThemes[gActive].cat[c].fg, -1);
 }
 
+// catAttr is the attribute for a category in the active theme.
 int catAttr(Cat c) {
   const Style& s = kThemes[gActive].cat[static_cast<int>(c)];
   return COLOR_PAIR(kCatBase + static_cast<int>(c)) | s.attr;

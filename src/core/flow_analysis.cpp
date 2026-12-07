@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Tying reassembly, TLS decryption and HTTP decoding together.
+
 #include "core/flow_analysis.hpp"
 
 #include <algorithm>
@@ -7,6 +11,7 @@
 namespace aperture {
 namespace {
 
+// looksLikeClient reports whether a stream starts like an HTTP request.
 bool looksLikeClient(const std::string& d) {
   static const char* pre[] = {"GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "PATCH ", "CONNECT ", "PRI * HTTP/2.0"};
   for (auto p : pre) if (d.compare(0, std::string(p).size(), p) == 0) return true;
@@ -15,12 +20,16 @@ bool looksLikeClient(const std::string& d) {
 
 }  // namespace
 
+// FlowAnalyzer::loadKeyLog loads the secrets and discards cached results, which
+// may now be decryptable.
 bool FlowAnalyzer::loadKeyLog(const std::string& path, std::string& err) {
   if (!keys_.load(path, err)) return false;
   invalidate();
   return true;
 }
 
+// FlowAnalyzer::get recomputes a flow only if it has grown, and then at most
+// once a second, so a busy flow cannot stall the UI.
 const FlowAnalysis& FlowAnalyzer::get(const Store& store, std::uint32_t flowId) {
   static const FlowAnalysis kEmpty;
   const Flow* f = store.flow(flowId);
@@ -53,6 +62,8 @@ const FlowAnalysis& FlowAnalyzer::get(const Store& store, std::uint32_t flowId) 
   return cache_[flowId] = std::move(fa);
 }
 
+// FlowAnalyzer::pump turns what decryption revealed into findings and
+// credentials.
 bool FlowAnalyzer::pump(Store& store) {
   bool any = false;
   if (keys_.refresh()) invalidate();
@@ -91,6 +102,8 @@ bool FlowAnalyzer::pump(Store& store) {
   return any;
 }
 
+// FlowAnalyzer::allObjects gathers downloads from every flow big enough to hold
+// one.
 std::vector<HttpObject> FlowAnalyzer::allObjects(const Store& store) {
   std::vector<HttpObject> out;
   for (const Flow& f : store.flows()) {

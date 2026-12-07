@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Reading QUIC Initial packets: derive the keys from the connection id, remove
+// header protection, decrypt, and reassemble the CRYPTO frames.
+
 #include "app/quic_initial.hpp"
 
 #include <cstring>
@@ -12,6 +17,7 @@ namespace {
 using crypto::Bytes;
 using u8 = std::uint8_t;
 
+// varint reads QUIC's variable-length integer: the top two bits give the size.
 bool varint(const u8* d, std::size_t n, std::size_t& pos, std::uint64_t& v) {
   if (pos >= n) return false;
   unsigned len = 1u << (d[pos] >> 6);
@@ -24,6 +30,7 @@ bool varint(const u8* d, std::size_t n, std::size_t& pos, std::uint64_t& v) {
 
 }  // namespace
 
+// QuicInitialTracker::feed processes one datagram from a client.
 QuicInitialTracker::Result QuicInitialTracker::feed(const u8* d, std::size_t n, QuicHello& hello) {
   if (n < 7 || !(d[0] & 0x80) || !(d[0] & 0x40)) return Result::NotInitial;
   const std::uint32_t version = fmt::be32(d + 1);

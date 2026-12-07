@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Test/sample helpers: build raw Ethernet frames byte by byte.
 #include <array>
@@ -11,6 +12,8 @@ namespace pb {
 
 using Bytes = std::vector<std::uint8_t>;
 
+// Small helpers for appending big-endian fields. Checksums are left zero because
+// Aperture does not verify them.
 inline Bytes bytes(const std::string& s) { return Bytes(s.begin(), s.end()); }
 
 inline std::array<std::uint8_t, 4> ip4(const std::string& s) {

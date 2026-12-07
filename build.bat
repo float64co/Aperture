@@ -1,4 +1,6 @@
 @echo off
+rem (C) Float64 2016 MIT license
+
 rem ============================================================================
 rem  Aperture: Windows build.   Usage:  build.bat [Release|Debug] [clean]
 rem                            build.bat install      (build, then install for all users)

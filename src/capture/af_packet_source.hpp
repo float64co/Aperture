@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The Linux live-capture backend.
+
 #include <atomic>
 #include <chrono>
 

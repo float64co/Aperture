@@ -1,3 +1,17 @@
+// (C) Float64 2016 MIT license
+
+// The filter language: tokenizer, recursive-descent parser and evaluator.
+//
+// Grammar, from loosest to tightest binding:
+//
+//     or      := and { "or" and }
+//     and     := not { "and" not }
+//     not     := ("not" | "!") not | primary
+//     primary := "(" or ")" | term [arguments]
+//
+// Expressions come from the keyboard, the command line and preset files. Errors
+// name the column, and the input size is bounded.
+
 #include "filter/filter.hpp"
 
 #include <algorithm>
@@ -11,6 +25,7 @@
 namespace aperture {
 namespace {
 
+// lower returns an ASCII lower-cased copy; matching is case-insensitive.
 std::string lower(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -20,12 +35,15 @@ std::string lower(std::string s) {
 
 constexpr std::size_t kMaxTokens = 1000;
 
+// Tok is one lexical token and the column it started at.
 struct Tok {
   enum Type { Word, Str, LParen, RParen, Op, Not, End } type = End;
   std::string text;
   std::size_t col = 0;
 };
 
+// tokenize splits s into tokens, always ending with an End token. "&&" and "||"
+// are rewritten as the words "and" and "or".
 bool tokenize(const std::string& s, std::vector<Tok>& out, std::string& err) {
   // strchr() below also matches the terminating NUL, so an embedded one would never be consumed.
   if (s.find('\0') != std::string::npos) { err = "filter contains a NUL byte"; return false; }
@@ -76,12 +94,14 @@ bool tokenize(const std::string& s, std::vector<Tok>& out, std::string& err) {
 
 using NodeP = std::shared_ptr<FNode>;
 
+// mk allocates a node of the given kind.
 NodeP mk(FNode::Kind k) {
   auto n = std::make_shared<FNode>();
   n->kind = k;
   return n;
 }
 
+// Parser builds the node tree. A null result means err_ has been set.
 class Parser {
  public:
   Parser(std::vector<Tok> t, std::string& err) : t_(std::move(t)), err_(err) {}
@@ -147,18 +167,22 @@ class Parser {
     return primary();
   }
 
+  // number parses an unsigned decimal no larger than max.
   bool number(const std::string& s, unsigned& v, unsigned max) {
     if (s.empty() || s.size() > 9 || !std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); })) return false;
     v = static_cast<unsigned>(std::stoul(s));
     return v <= max;
   }
 
+  // wantWord consumes the argument of a term, or reports what was expected.
   bool wantWord(std::string& out, const char* what) {
     if (cur().type != Tok::Word && cur().type != Tok::Str) { fail(std::string("expected ") + what); return false; }
     out = next().text;
     return true;
   }
 
+  // The xxxTerm functions each parse the argument of one kind of term and validate
+  // it now, so that mistakes surface while the user is still typing.
   NodeP portTerm(FNode::Dir dir) {
     std::string w;
     if (!wantWord(w, "a port number or range (e.g. 443 or 8000-8100)")) return nullptr;
@@ -229,6 +253,7 @@ class Parser {
     return n;
   }
 
+  // primary parses a parenthesised expression or a single term.
   NodeP primary() {
     if (cur().type == Tok::LParen) {
       next();
@@ -324,6 +349,7 @@ class Parser {
 
 // ---- evaluation -----------------------------------------------------------
 
+// cmp applies a comparison operator code.
 bool cmp(char op, unsigned long v, unsigned long k) {
   switch (op) {
     case '=': return v == k;
@@ -336,6 +362,8 @@ bool cmp(char op, unsigned long v, unsigned long k) {
   return false;
 }
 
+// icontains and ibytes search case-insensitively. The needle is already
+// lower-case.
 bool icontains(const std::string& hay, const std::string& needle) {
   return std::search(hay.begin(), hay.end(), needle.begin(), needle.end(), [](char a, char b) {
            return std::tolower(static_cast<unsigned char>(a)) == b;
@@ -348,6 +376,7 @@ bool ibytes(const std::uint8_t* d, std::size_t n, const std::string& needle) {
          }) != d + n;
 }
 
+// nameMatches accepts the name itself or any subdomain of it.
 bool nameMatches(const std::string& name, const std::string& want) {
   if (name.empty()) return false;
   std::string n = lower(name);
@@ -355,6 +384,7 @@ bool nameMatches(const std::string& name, const std::string& want) {
                        n[n.size() - want.size() - 1] == '.');
 }
 
+// eval walks the tree for one packet. And and Or short-circuit.
 bool eval(const FNode& n, const FilterTarget& t) {
   const PacketInfo& i = *t.info;
   switch (n.kind) {
@@ -435,6 +465,7 @@ bool eval(const FNode& n, const FilterTarget& t) {
 
 }  // namespace
 
+// Filter::compile tokenizes and parses expr.
 std::shared_ptr<Filter> Filter::compile(const std::string& expr, std::string& err) {
   err.clear();
   auto f = std::make_shared<Filter>();
@@ -450,6 +481,8 @@ std::shared_ptr<Filter> Filter::compile(const std::string& expr, std::string& er
 
 bool Filter::matches(const FilterTarget& t) const { return !root_ || eval(*root_, t); }
 
+// loadPresets reads the preset file, skipping (and reporting) bad lines so one
+// typo does not lose the rest.
 std::vector<Preset> loadPresets(const std::string& path, std::vector<std::string>& errors) {
   std::vector<Preset> out;
   std::ifstream in(path);

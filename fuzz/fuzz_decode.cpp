@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // libFuzzer harness (clang):  cmake -B build-fuzz -DAPERTURE_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++
 //                             build-fuzz/fuzz_decode corpus/ -max_len=1600
 // Seed corpus: run `mksample` and split examples/sample.pcap into files, or just start empty.
@@ -8,6 +10,8 @@
 #include "filter/filter.hpp"
 #include "parse/decode.hpp"
 
+// LLVMFuzzerTestOneInput treats the input first as a frame, then as a filter
+// expression. It must return without crashing for any bytes at all.
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size) {
   aperture::PacketInfo info = aperture::decode(data, size, size);
   static const char* exprs[] = {"tcp and port 443", "http or tls or dns", "contains \"password\"", "host 10.0.0.1 and not arp",

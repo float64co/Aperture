@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The file backend: a capture file presented as if it were an interface.
+
 #include "capture/capture_source.hpp"
 #include "io/pcap_io.hpp"
 

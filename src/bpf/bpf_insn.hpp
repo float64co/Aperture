@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The instruction layout of classic Berkeley Packet Filter programs.
+
 #include <cstdint>
 
 namespace aperture {

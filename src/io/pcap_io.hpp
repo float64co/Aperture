@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Reads classic pcap (both byte orders, micro/nanosecond) and pcapng; writes classic pcap.
 // Ethernet link type only.
@@ -10,6 +11,7 @@
 
 namespace aperture {
 
+// PcapReader reads a capture file one packet at a time.
 class PcapReader {
  public:
   bool open(const std::string& path, std::string& err);
@@ -43,6 +45,7 @@ class PcapngWriter {
   std::uint64_t bytes_ = 0;
 };
 
+// PcapWriter writes classic pcap, the most widely readable format.
 class PcapWriter {
  public:
   bool open(const std::string& path, std::string& err);
@@ -56,6 +59,7 @@ class PcapWriter {
   std::uint64_t bytes_ = 0;
 };
 
+// wantsPcapng decides the output format from the file extension.
 inline bool wantsPcapng(const std::string& path) {
   auto dot = path.rfind('.');
   if (dot == std::string::npos) return false;

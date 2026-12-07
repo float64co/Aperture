@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Compiles (the kernel-friendly subset of) a Filter into classic BPF, for
 // SO_ATTACH_FILTER on Linux or pcap_setfilter on Windows/macOS.
@@ -10,6 +11,7 @@
 
 namespace aperture {
 
+// BpfProgram is the result of compiling a filter for the kernel.
 struct BpfProgram {
   std::vector<BpfInsn> insns;  // empty = accept everything
   bool exact = true;           // false: some terms can't run in the kernel and are only applied later

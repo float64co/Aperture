@@ -1,4 +1,10 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// Recognisers for the smaller protocols.
+//
+// Each one first checks that the port and the leading bytes look right, so that
+// unrelated traffic is left for the next recogniser to try.
+
 #include "parse/decode.hpp"
 
 namespace aperture {

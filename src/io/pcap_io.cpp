@@ -1,3 +1,10 @@
+// (C) Float64 2016 MIT license
+
+// Reading and writing capture files.
+//
+// Files may come from anywhere, so record and block lengths are limited before
+// any memory is allocated for them.
+
 #include "io/pcap_io.hpp"
 
 #include <cmath>
@@ -8,14 +15,17 @@ namespace {
 
 using Clock = std::chrono::system_clock;
 
+// toTime builds a timestamp from seconds and nanoseconds.
 Clock::time_point toTime(std::uint64_t sec, std::uint64_t nsec) {
   return Clock::time_point{} + std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(sec) + std::chrono::nanoseconds(nsec));
 }
 
+// kMaxRecord is the largest record accepted (16 MiB).
 constexpr std::uint32_t kMaxRecord = 1u << 24;
 
 }  // namespace
 
+// u32 and u16 read integers in the file's byte order.
 std::uint32_t PcapReader::u32(const unsigned char* p) const {
   return swap_ ? (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3]
                : (std::uint32_t(p[3]) << 24) | (std::uint32_t(p[2]) << 16) | (std::uint32_t(p[1]) << 8) | p[0];
@@ -24,6 +34,7 @@ std::uint16_t PcapReader::u16(const unsigned char* p) const {
   return swap_ ? std::uint16_t((p[0] << 8) | p[1]) : std::uint16_t((p[1] << 8) | p[0]);
 }
 
+// PcapReader::open identifies the format from the magic number.
 bool PcapReader::open(const std::string& path, std::string& err) {
   in_.open(path, std::ios::binary);
   if (!in_) { err = "cannot open " + path; return false; }
@@ -50,6 +61,7 @@ bool PcapReader::open(const std::string& path, std::string& err) {
 
 bool PcapReader::next(RawPacket& out) { return ng_ ? nextNg(out) : nextClassic(out); }
 
+// PcapReader::nextClassic reads a 16-byte record header and its data.
 bool PcapReader::nextClassic(RawPacket& out) {
   unsigned char h[16];
   in_.read(reinterpret_cast<char*>(h), 16);
@@ -65,6 +77,8 @@ bool PcapReader::nextClassic(RawPacket& out) {
   return true;
 }
 
+// PcapReader::nextNg walks pcapng blocks until it finds one holding a packet,
+// remembering each interface's timestamp unit along the way.
 bool PcapReader::nextNg(RawPacket& out) {
   for (;;) {
     unsigned char h[8];
@@ -137,6 +151,7 @@ bool PcapReader::nextNg(RawPacket& out) {
   }
 }
 
+// PcapWriter::open writes the global header.
 bool PcapWriter::open(const std::string& path, std::string& err) {
   out_.open(path, std::ios::binary | std::ios::trunc);
   if (!out_) { err = "cannot write " + path; return false; }
@@ -169,6 +184,7 @@ void le16(std::ostream& o, unsigned v) { o.put(static_cast<char>(v & 0xff)); o.p
 std::size_t pad4(std::size_t n) { return (n + 3) & ~std::size_t(3); }
 }  // namespace
 
+// PcapngWriter::open writes the section header and one interface description.
 bool PcapngWriter::open(const std::string& path, std::string& err) {
   out_.open(path, std::ios::binary | std::ios::trunc);
   if (!out_) { err = "cannot write " + path; return false; }
@@ -184,6 +200,8 @@ bool PcapngWriter::open(const std::string& path, std::string& err) {
   return true;
 }
 
+// PcapngWriter::write emits an Enhanced Packet Block. Fields are padded to four
+// bytes and the block length appears at both ends.
 void PcapngWriter::write(const RawPacket& p) {
   const std::size_t cap = p.data.size(), cl = p.comment.size();
   const std::size_t opts = cl ? 4 + pad4(cl) + 4 : 0;
@@ -207,6 +225,7 @@ void PcapngWriter::write(const RawPacket& p) {
 
 void PcapngWriter::close() { if (out_.is_open()) out_.close(); }
 
+// AnyWriter::open picks the writer.
 bool AnyWriter::open(const std::string& path, std::string& err) {
   ng_ = wantsPcapng(path);
   return ng_ ? pcapng_.open(path, err) : pcap_.open(path, err);

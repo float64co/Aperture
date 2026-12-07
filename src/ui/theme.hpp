@@ -1,10 +1,14 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// Colour pairs, protocol categories and the selectable themes.
+
 #include <string>
 
 #include "parse/decode.hpp"
 
 namespace aperture {
 
+// Pair numbers the curses colour pairs.
 enum Pair {
   kBrand = 1,  // white on black: the "Float64" tag
   kTitle,      // blue on white: title bar
@@ -13,6 +17,7 @@ enum Pair {
   kCatBase     // per-category pairs follow
 };
 
+// Cat groups protocols for row colouring.
 enum class Cat { Tcp, Http, Tls, Udp, Dns, Icmp, Arp, Rst, Irc, Other, Count };
 
 Cat categorize(const PacketInfo& i);

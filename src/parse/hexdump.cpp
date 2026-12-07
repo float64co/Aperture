@@ -1,9 +1,15 @@
+// (C) Float64 2016 MIT license
+
+// The hex dump shown in the lower pane and the packet detail view.
+
 #include <cstdio>
 
 #include "parse/decode.hpp"
 
 namespace aperture {
 
+// hexdump produces one line per 16 bytes, with an extra gap after the eighth so
+// the eye can count. Short final rows are padded to keep the ASCII aligned.
 std::vector<std::string> hexdump(const std::uint8_t* d, std::size_t n) {
   std::vector<std::string> out;
   for (std::size_t i = 0; i < n; i += 16) {

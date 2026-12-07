@@ -1,3 +1,11 @@
+// (C) Float64 2016 MIT license
+
+// Live capture on Linux.
+//
+// The preferred path is a TPACKET_V3 ring: memory shared with the kernel, which
+// fills it block by block. A block belongs to the kernel until its status says
+// it is ours, and must be handed back when we are done with it.
+
 #include "capture/af_packet_source.hpp"
 
 #include <arpa/inet.h>
@@ -21,6 +29,8 @@ namespace {
 using Clock = std::chrono::system_clock;
 }
 
+// AfPacketSource::open creates the socket, sets up the ring and binds to the
+// interface.
 bool AfPacketSource::open(const std::string& iface, std::string& err) {
   fd_ = ::socket(AF_PACKET, SOCK_RAW, htons(ETH_P_ALL));
   if (fd_ < 0) {
@@ -55,6 +65,8 @@ bool AfPacketSource::open(const std::string& iface, std::string& err) {
   return true;
 }
 
+// AfPacketSource::setupRing allocates and maps the ring, undoing the attempt if
+// either step fails.
 bool AfPacketSource::setupRing() {
   int ver = TPACKET_V3;
   if (::setsockopt(fd_, SOL_PACKET, PACKET_VERSION, &ver, sizeof ver) < 0) return false;
@@ -86,6 +98,7 @@ bool AfPacketSource::setupRing() {
   return true;
 }
 
+// AfPacketSource::releaseBlock returns the current block to the kernel.
 void AfPacketSource::releaseBlock() {
   if (!blk_) return;
   __atomic_store_n(&blk_->hdr.bh1.block_status, static_cast<__u32>(TP_STATUS_KERNEL), __ATOMIC_RELEASE);
@@ -95,6 +108,7 @@ void AfPacketSource::releaseBlock() {
   left_ = 0;
 }
 
+// AfPacketSource::pollStats reads the drop counter once a second.
 void AfPacketSource::pollStats() {
   auto now = std::chrono::steady_clock::now();
   if (now - lastStats_ < std::chrono::seconds(1)) return;
@@ -110,6 +124,7 @@ void AfPacketSource::pollStats() {
   }
 }
 
+// AfPacketSource::next fetches one packet by whichever path is active.
 bool AfPacketSource::next(RawPacket& out, int timeoutMs) {
   if (fd_ < 0) return false;
   bool ok = ringV3_ ? nextRing(out, timeoutMs) : nextPlain(out, timeoutMs);
@@ -117,6 +132,8 @@ bool AfPacketSource::next(RawPacket& out, int timeoutMs) {
   return ok;
 }
 
+// AfPacketSource::nextRing takes the next packet from the ring, waiting once if
+// none is ready, and copies it out so the block can be reused.
 bool AfPacketSource::nextRing(RawPacket& out, int timeoutMs) {
   for (int tries = 0; tries < 2; ++tries) {
     if (!blk_) {
@@ -161,6 +178,7 @@ bool AfPacketSource::nextRing(RawPacket& out, int timeoutMs) {
   return false;
 }
 
+// AfPacketSource::nextPlain is the fallback: one recvmsg() per packet.
 bool AfPacketSource::nextPlain(RawPacket& out, int timeoutMs) {
   pollfd pfd{fd_, POLLIN, 0};
   if (::poll(&pfd, 1, timeoutMs) <= 0 || !(pfd.revents & POLLIN)) return false;
@@ -191,6 +209,7 @@ bool AfPacketSource::nextPlain(RawPacket& out, int timeoutMs) {
   return true;
 }
 
+// AfPacketSource::setKernelFilter attaches a BPF program, or detaches if empty.
 bool AfPacketSource::setKernelFilter(const std::vector<BpfInsn>& prog, std::string& err) {
   if (fd_ < 0) { err = "capture is not open"; return false; }
   if (prog.empty()) {

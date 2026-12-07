@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Writing packet lists and HTTP objects to disk. Everything written here came
+// from the network, so each format neutralises what could be dangerous in it.
+
 #include "core/export.hpp"
 
 #include <cctype>
@@ -11,6 +16,7 @@
 namespace aperture {
 namespace {
 
+// csvField quotes a value and defuses spreadsheet formulas and control codes.
 std::string csvField(const std::string& raw) {
   const std::string s = fmt::printable(raw);
   bool quote = s.find_first_of(",\"\r\n") != std::string::npos;
@@ -23,6 +29,8 @@ std::string csvField(const std::string& raw) {
   return q + "\"";
 }
 
+// jsonStr escapes arbitrary bytes into a JSON string. Bytes above ASCII are
+// written as \u00XX, so the output is valid whatever the input was.
 std::string jsonStr(const std::string& s) {
   std::string o = "\"";
   for (unsigned char c : s) {
@@ -40,12 +48,15 @@ std::string jsonStr(const std::string& s) {
   return o + "\"";
 }
 
+// jsonArr renders a list of strings.
 std::string jsonArr(const std::vector<std::string>& v) {
   std::string o = "[";
   for (std::size_t i = 0; i < v.size(); ++i) o += (i ? "," : "") + jsonStr(v[i]);
   return o + "]";
 }
 
+// safeName reduces a server-chosen file name to harmless characters, so it
+// cannot contain a path or create a hidden file.
 std::string safeName(const std::string& s) {
   std::string o;
   for (char c : s) o += (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '-' || c == '_') ? c : '_';
@@ -55,6 +66,7 @@ std::string safeName(const std::string& s) {
 
 }  // namespace
 
+// exportFormatFor picks a format from the file extension.
 ExportFormat exportFormatFor(const std::string& path) {
   auto dot = path.rfind('.');
   std::string ext = dot == std::string::npos ? "" : path.substr(dot);
@@ -62,6 +74,7 @@ ExportFormat exportFormatFor(const std::string& path) {
   return ext == ".csv" ? ExportFormat::Csv : ext == ".json" ? ExportFormat::Json : ExportFormat::Text;
 }
 
+// isoTime formats a time in UTC with microseconds.
 std::string isoTime(TimePoint tp) {
   auto us = std::chrono::duration_cast<std::chrono::microseconds>(tp.time_since_epoch()).count();
   std::time_t t = static_cast<std::time_t>(us / 1000000);
@@ -73,6 +86,7 @@ std::string isoTime(TimePoint tp) {
   return b;
 }
 
+// exportPackets writes the visible packets.
 long exportPackets(const Store& store, const std::string& path, bool markedOnly, std::string& err) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   if (!out) { err = "cannot write " + path; return -1; }
@@ -115,6 +129,7 @@ long exportPackets(const Store& store, const std::string& path, bool markedOnly,
   return n;
 }
 
+// saveObjects writes each object under a numbered, sanitised name.
 long saveObjects(const std::vector<HttpObject>& objects, const std::string& dir, std::string& err, std::uint64_t* bytes) {
   namespace fs = std::filesystem;
   std::error_code ec;

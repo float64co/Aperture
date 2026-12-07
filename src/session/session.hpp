@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // A running capture: opens a live interface or a pcap file, applies the capture filter
 // (in the kernel where possible), and decodes packets on a worker thread so the UI never has to.
@@ -16,6 +17,7 @@
 
 namespace aperture {
 
+// SessionOptions says what to capture and how.
 struct SessionOptions {
   std::string iface;          // live capture interface ("" = backend default / all)
   std::string readFile;       // replay this pcap/pcapng instead of capturing live
@@ -24,11 +26,13 @@ struct SessionOptions {
   RecorderOptions record;     // write accepted packets to disk (path empty = off)
 };
 
+// DecodedPacket is what the capture thread hands to the consumer.
 struct DecodedPacket {
   RawPacket raw;
   PacketInfo info;
 };
 
+// Session owns the capture thread. The consumer polls drain().
 class Session {
  public:
   ~Session() { stop(); }

@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // TLS decryption from an SSLKEYLOGFILE (NSS key log format), for TLS 1.2 and 1.3 with
 // AES-128/256-GCM and ChaCha20-Poly1305. CBC suites and 0-RTT early data are not supported.
@@ -11,6 +12,8 @@
 
 namespace aperture {
 
+// KeyLog holds the session secrets a browser or library wrote to the file named
+// by SSLKEYLOGFILE, indexed by each connection's client random.
 class KeyLog {
  public:
   struct Secrets {
@@ -30,6 +33,7 @@ class KeyLog {
   std::uintmax_t seenSize_ = 0;
 };
 
+// DecRecord is one decrypted TLS record.
 struct DecRecord {
   int role = 0;                 // 0 = client -> server, 1 = server -> client
   std::uint64_t packetNo = 0;   // packet carrying the start of the record
@@ -37,6 +41,8 @@ struct DecRecord {
   std::string plain;
 };
 
+// TlsDecrypted is the outcome for one connection. status explains in words why
+// nothing could be read, when that is the case.
 struct TlsDecrypted {
   bool tls = false;             // this flow carries a TLS handshake we could parse
   bool decrypted = false;       // at least one record was decrypted
@@ -47,6 +53,7 @@ struct TlsDecrypted {
   std::size_t undecryptable = 0;
 };
 
+// decryptFlow reassembles a flow and decrypts it.
 TlsDecrypted decryptFlow(const Store& store, const KeyLog& keys, std::uint32_t flowId);
 
 // Same, from two already-reassembled directions (dir 0 = flow initiator). Exposed for tests.

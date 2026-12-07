@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Minimal MD5 (used only for JA3 TLS fingerprints; not for security).
 #include <cmath>
@@ -6,6 +7,9 @@
 
 namespace aperture {
 
+// md5hex returns the MD5 digest of msg as 32 lower-case hex digits, following
+// RFC 1321: pad to a multiple of 64 bytes, append the bit length, then run 64
+// rounds per block.
 inline std::string md5hex(const std::string& msg) {
   static const int s[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9,
                             14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,

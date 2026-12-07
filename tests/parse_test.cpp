@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Tests for packet decoding and protocol recognition.
+
 #include <cassert>
 #include <iostream>
 
@@ -7,8 +11,10 @@
 
 using namespace pb;
 
+// dec decodes a built frame.
 static aperture::PacketInfo dec(const Bytes& f) { return aperture::decode(f.data(), f.size()); }
 
+// hasNote searches a packet's analysis notes.
 static bool hasNote(const aperture::PacketInfo& p, const std::string& needle) {
   for (auto& n : p.notes) if (n.find(needle) != std::string::npos) return true;
   return false;

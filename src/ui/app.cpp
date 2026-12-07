@@ -1,3 +1,17 @@
+// (C) Float64 2016 MIT license
+
+// The interactive application: the packet list, the detail pane, the menus and
+// the other screens.
+//
+// All drawing and all access to the Store happen on this one thread. Capture runs
+// on the Session's thread and is drained a little at a time by pump(), so the
+// keyboard stays responsive even when packets pour in.
+//
+// The main screen, top to bottom: title bar, menu bar, filter and status line,
+// column headings, packet list, legend, then the detail and analysis pane, and a
+// hint line. It is redrawn in full each time; curses sends only the differences
+// to the terminal.
+
 #include "ui/app.hpp"
 
 #include "ui/curses_compat.hpp"
@@ -30,6 +44,7 @@ namespace {
 
 using SteadyClock = std::chrono::steady_clock;
 
+// Column formatting helpers.
 std::string pad(const std::string& s, int w) {
   if (w <= 0) return "";
   if (static_cast<int>(s.size()) > w) return s.substr(0, static_cast<std::size_t>(w));
@@ -40,6 +55,7 @@ std::string padL(const std::string& s, int w) {
   return std::string(static_cast<std::size_t>(w) - s.size(), ' ') + s;
 }
 
+// Time formatting for the three time modes.
 std::string fmtClock(TimePoint tp) {
   std::time_t t = std::chrono::system_clock::to_time_t(tp);
   auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(tp.time_since_epoch()).count() % 1000;
@@ -57,6 +73,7 @@ std::string fmtSecs(double s) {
   return b;
 }
 
+// defaultSaveName proposes a timestamped file name.
 std::string defaultSaveName() {
   std::time_t t = std::time(nullptr);
   char b[64];
@@ -64,10 +81,16 @@ std::string defaultSaveName() {
   return b;
 }
 
+// readable reports whether a file can be opened.
 bool readable(const std::string& p) { return !p.empty() && std::ifstream(p).good(); }
 
 enum class View { Packets, Flows };
 
+// App holds all UI state: the capture it is showing, what is selected, and the
+// view settings.
+//
+// The selection is remembered as a capture number rather than a row, so that it
+// stays on the same packet while filtering and eviction move rows around.
 struct App {
   explicit App(const AppOptions& o) : opt(o), store(o.maxPackets), theme(o.theme) {}
 
@@ -98,6 +121,7 @@ struct App {
   std::string presetsFrom, captureNote;
   int flowSort = 0;
 
+  // setStatus shows a temporary message on the bottom line.
   // ---------------------------------------------------------------- helpers
   void setStatus(const std::string& m, double secs = 4) {
     status = m;
@@ -121,6 +145,7 @@ struct App {
     } while (SteadyClock::now() < deadline);
   }
 
+  // nameOf and endpoint apply the chosen host-name mode to an address.
   std::string nameOf(const std::string& ip) const {
     if (nameMode == 0) return "";
     return nameMode == 1 ? store.learnedFrom(ip) : store.nameFor(ip);
@@ -155,6 +180,7 @@ struct App {
     selNo = vis[static_cast<std::size_t>(sel)];
   }
 
+  // Selection movement. Moving down onto the last packet turns "follow" on again.
   void moveSel(int delta) {
     const int count = static_cast<int>(store.visible().size());
     if (!count) return;
@@ -184,6 +210,7 @@ struct App {
 
   const Captured* selected() const { return selNo ? store.find(selNo) : nullptr; }
 
+  // applyFilter applies a filter and reports the outcome.
   bool applyFilter(const std::string& expr) {
     std::string err;
     if (!store.setFilter(expr, err)) { setStatus("filter: " + err); return false; }
@@ -192,6 +219,8 @@ struct App {
     return true;
   }
 
+  // loadPresets uses the first readable preset file, from the most specific
+  // (command line) to the most general (installed copy).
   void loadPresets() {
     std::vector<std::string> cands;
     if (!opt.presetsPath.empty()) cands.push_back(opt.presetsPath);
@@ -219,6 +248,8 @@ struct App {
   }
 
 
+  // Menus. Most items simply replay the keyboard shortcut, so that each command
+  // has one implementation.
   // ------------------------------------------------------------------ menus
   struct MenuItem {
     std::string label, key;
@@ -296,6 +327,7 @@ struct App {
     };
   }
 
+  // drawMenuBar also records where each title is, for mouse clicks.
   // Draws the bar on row 1; `open` is the highlighted menu (or -1).
   void drawMenuBar(int open) {
     attron(COLOR_PAIR(kMenu) | A_BOLD);
@@ -316,6 +348,7 @@ struct App {
     attroff(COLOR_PAIR(kMenu) | A_BOLD);
   }
 
+  // menuAt returns which menu title is at a screen position, or -1.
   int menuAt(int x, int y) const {
     if (y != 1) return -1;
     for (std::size_t i = 0; i < menus.size(); ++i)
@@ -323,6 +356,7 @@ struct App {
     return -1;
   }
 
+  // drawDropdown draws an open menu and reports its rectangle.
   void drawDropdown(int mi, int sel, int& bx, int& by, int& bw, int& bh) {
     const Menu& m = menus[static_cast<std::size_t>(mi)];
     int w = 12;
@@ -351,6 +385,8 @@ struct App {
     attroff(COLOR_PAIR(kMenu));
   }
 
+  // runMenu drives an open menu. Capture keeps updating behind it, and the chosen
+  // action runs after the menu has closed.
   void runMenu(int mi) {
     auto firstSel = [&](int m) {
       const auto& items = menus[static_cast<std::size_t>(m)].items;
@@ -398,6 +434,8 @@ struct App {
     if (chosen) chosen();
   }
 
+  // analysisLines assembles the right-hand panel for a packet: notes, names,
+  // location, flow, decrypted data and text found in the payload.
   // ------------------------------------------------------------ packet view
   std::vector<StyledLine> analysisLines(const Captured& c, int pw) const {
     std::vector<StyledLine> out;
@@ -453,6 +491,7 @@ struct App {
     return out;
   }
 
+  // drawLegend shows the colour key on the separator line.
   void drawLegend(int y) {
     mvhline(y, 0, ACS_HLINE, COLS);
     int x = 1;
@@ -472,6 +511,8 @@ struct App {
     refresh();
   }
 
+  // drawPacketsNoRefresh draws the main screen without pushing it to the terminal,
+  // so a menu can be drawn on top first.
   void drawPacketsNoRefresh() {
     erase();
     drawTitleBar();
@@ -648,6 +689,7 @@ struct App {
     }
   }
 
+  // detailLines is the full-screen view of one packet.
   // ---------------------------------------------------------------- pagers
   std::vector<StyledLine> detailLines(const Captured& c, int width) const {
     std::vector<StyledLine> v;
@@ -690,6 +732,7 @@ struct App {
     if (!line.empty() || ch.data.empty()) flush();
   }
 
+  // showStream is "follow stream", showing decrypted data when available.
   void showStream(std::uint32_t flowId) {
     const Flow* f = store.flow(flowId);
     if (!f) { setStatus("this packet is not part of a flow"); return; }
@@ -745,6 +788,8 @@ struct App {
     runPager(title + ", flow #" + std::to_string(flowId), [&](int) { return body; }, false, legend + "   j/k scroll   Backspace or q: back");
   }
 
+  // The next screens list credentials, findings and downloadable objects. Enter on
+  // a line jumps to the packet or saves the object.
   void showCreds() {
     auto build = [&](int w) {
       std::vector<StyledLine> v;
@@ -827,6 +872,7 @@ struct App {
     }
   }
 
+  // showHelp lists every key and the filter language.
   void showHelp() {
     auto build = [&](int) {
       std::vector<StyledLine> v;
@@ -871,6 +917,7 @@ struct App {
     runPager("Help", build, false, "j/k scroll   Backspace or q: back");
   }
 
+  // showStats refreshes live until a key is pressed.
   // ----------------------------------------------------------------- stats
   void showStats() {
     timeout(100);
@@ -934,6 +981,7 @@ struct App {
     }
   }
 
+  // flowEndpoint formats one side of a flow, falling back to the TLS server name.
   // ----------------------------------------------------------------- flows
   std::string flowEndpoint(const std::string& ip, unsigned port, const std::string& sni = "") const {
     std::string n = nameOf(ip);
@@ -943,6 +991,7 @@ struct App {
     return port ? s + ":" + std::to_string(port) : s;
   }
 
+  // showFlows lists conversations, sortable, and can filter to one of them.
   void showFlows() {
     int fsel = 0, ftop = 0;
     timeout(100);
@@ -1045,6 +1094,8 @@ struct App {
     }
   }
 
+  // Actions bound to single keys. Each prompts if needed and reports the result on
+  // the status line.
   // -------------------------------------------------------------- actions
   void promptFilter() {
     std::string text = store.filterText();
@@ -1154,6 +1205,7 @@ struct App {
     setStatus("no marked packets (press m to mark)");
   }
 
+  // handleKey is the main screen's dispatch table. It returns true to quit.
   bool handleKey(int ch) {
     MEVENT me;
     const int count = static_cast<int>(store.visible().size());
@@ -1231,6 +1283,8 @@ struct App {
     return wantQuit;
   }
 
+  // chooseInterface offers the interfaces with live packet rates, preselecting the
+  // first one that is up and not loopback.
   // ------------------------------------------------------- interface picker
   bool chooseInterface(std::string& out) {
     auto ifs = listInterfaces();
@@ -1264,6 +1318,8 @@ struct App {
     return true;
   }
 
+  // run sets up the terminal and the capture, then loops: take in packets, draw,
+  // handle a key.
   // ------------------------------------------------------------------ main
   int run() {
     initscr();
@@ -1325,6 +1381,7 @@ struct App {
 
 }  // namespace
 
+// runApp is the UI's entry point.
 int runApp(const AppOptions& opt) {
   App app(opt);
   return app.run();

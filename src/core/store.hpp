@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // The packet database behind the UI: packets, flows, TCP expert analysis, stats,
 // learned hostnames, credentials, marks and the display filter. No terminal code in here.
@@ -22,6 +23,8 @@ namespace aperture {
 
 using TimePoint = std::chrono::system_clock::time_point;
 
+// Captured is one packet as the Store keeps it: the bytes, what was decoded from
+// them, and what has been learned about it since.
 struct Captured {
   std::uint64_t no = 0;  // 1-based capture number, stable even after old packets are evicted
   RawPacket raw;
@@ -31,6 +34,8 @@ struct Captured {
   bool marked = false;
 };
 
+// FlowDir is the TCP bookkeeping for one direction of a flow, enough to spot
+// retransmissions, gaps and duplicate acknowledgements.
 struct FlowDir {
   bool seen = false, haveAck = false, fin = false;
   std::uint32_t nextSeq = 0, lastAck = 0;
@@ -39,6 +44,8 @@ struct FlowDir {
   std::uint64_t packets = 0, bytes = 0;
 };
 
+// Flow is one conversation, identified by protocol and the two address:port
+// pairs, regardless of direction.
 struct Flow {
   std::uint32_t id = 0;
   int ipProto = -1;
@@ -57,15 +64,24 @@ struct Flow {
   std::uint64_t totalBytes() const { return dir[0].bytes + dir[1].bytes; }
 };
 
+// Credential is a secret seen in the clear, with where and when it was seen.
 struct Credential {
   std::uint64_t no = 0;
   std::string kind, detail, src, dst;
 };
 
+// Counter totals packets and bytes.
 struct Counter {
   std::uint64_t packets = 0, bytes = 0;
 };
 
+// Store holds the capture in memory.
+//
+// Memory is bounded: past the limit, the oldest packets are evicted. Capture
+// numbers are never reused, so a number held elsewhere either still means the
+// same packet or is no longer found. Totals and flows outlive eviction.
+//
+// A Store is not thread-safe; only the UI (or batch) thread touches it.
 class Store {
  public:
   explicit Store(std::size_t maxPackets = 200000) : max_(maxPackets) {}

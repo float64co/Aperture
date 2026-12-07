@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Builds protected QUIC v1 Initial packets for tests.
 #include "crypto/crypto.hpp"

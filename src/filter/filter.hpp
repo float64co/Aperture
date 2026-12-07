@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Display/capture filter language. Examples:
 //   tcp and port 443          dns or (udp and port 5353)
@@ -28,6 +29,9 @@ struct FilterTarget {
   std::function<std::string(const std::string&)> countryOf, asnOf;  // GeoIP lookups; may be empty
 };
 
+// FNode is one node of a parsed filter expression. And, Or and Not use the child
+// pointers; every other kind is a leaf that tests a single property, using
+// whichever of the remaining fields that kind needs.
 struct FNode {
   enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment, Country, Asn };
   enum Dir { Any, Src, Dst };
@@ -40,6 +44,8 @@ struct FNode {
   std::uint32_t netAddr = 0, netMask = 0;
 };
 
+// Filter is a compiled expression. It is immutable once built, so one instance
+// can safely be shared between the capture thread and the UI.
 class Filter {
  public:
   // Empty expression compiles to "match everything". On failure returns nullptr and sets err.
@@ -54,6 +60,7 @@ class Filter {
   std::string text_;
 };
 
+// Preset is a named filter offered in the picker (the P key).
 struct Preset {
   std::string name, expr;
 };

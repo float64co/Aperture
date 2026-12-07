@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The shared representation of one direction of a conversation.
+
 #include <algorithm>
 #include <cstdint>
 #include <string>

@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // HPACK tables from RFC 7541 (appendix A and B), extracted from the Go x/net/http2/hpack package (BSD-3-Clause).
 #include <cstdint>

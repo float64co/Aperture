@@ -1,4 +1,14 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// Package parse: turning raw Ethernet frames into something a person can read.
+//
+// decode() walks a frame layer by layer (Ethernet, VLAN, IPv4/IPv6/ARP, then
+// TCP/UDP/ICMP) and returns a PacketInfo. Application protocols are recognised
+// afterwards by analyze() (see analyze.hpp).
+//
+// Everything here is a pure function over bytes: no sockets, no files, no OS
+// headers. The input is untrusted network data, so every read is bounds-checked.
+
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -6,6 +16,12 @@
 
 namespace aperture {
 
+// PacketInfo is everything Aperture knows about one packet from that packet
+// alone. The UI, the display filter, the exporters and the findings engine all
+// read from it, so the facts they need are extracted once, here.
+//
+// Facts that need more than one packet (flows, reassembled streams) live in
+// core/ instead.
 struct PacketInfo {
   std::string src, dst;  // highest layer addresses available
   std::string proto;     // TCP, UDP, DNS, HTTP, TLS, ARP, ...
@@ -49,10 +65,16 @@ struct PacketInfo {
   std::size_t payloadOff = 0, payloadLen = 0;  // L4 payload within the frame
 };
 
+// decode parses one Ethernet frame of len captured bytes.
+//
+// It never fails: a truncated or malformed frame still yields a PacketInfo
+// whose summary says what was wrong.
 // Pure function over bytes; no OS headers, safe on every platform.
 // wireLen (optional) is the original frame size if it was truncated.
 PacketInfo decode(const std::uint8_t* data, std::size_t len, std::size_t wireLen = 0);
 
+// hexdump formats data as classic 16-bytes-per-row lines: offset, hex bytes and
+// the printable ASCII.
 std::vector<std::string> hexdump(const std::uint8_t* data, std::size_t len);
 
 }  // namespace aperture

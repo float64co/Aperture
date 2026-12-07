@@ -1,3 +1,14 @@
+// (C) Float64 2016 MIT license
+
+// Application-layer analysis.
+//
+// analyze() adds the plain-language notes that apply to any packet (address
+// type, TTL, service, TCP and ICMP meaning), then analyzePayload() tries each
+// protocol recogniser in turn until one claims the payload.
+//
+// The input is whatever someone chose to put on the network. Parsers here treat
+// every length and offset as hostile, and cap how much they will list.
+
 #include "parse/analyze.hpp"
 
 #include <algorithm>
@@ -15,8 +26,10 @@ namespace {
 
 using namespace fmt;
 
+// num is shorthand for std::to_string in the string building below.
 std::string num(unsigned long v) { return std::to_string(v); }
 
+// serviceName maps a well-known port to a service name, or nullptr.
 const char* serviceName(unsigned port) {
   switch (port) {
     case 20: case 21: return "FTP";
@@ -56,6 +69,8 @@ const char* serviceName(unsigned port) {
   }
 }
 
+// classify describes the scope of an address: private, public, loopback,
+// multicast and so on. It returns "" for text that is not an IP address.
 std::string classify(const std::string& a) {
   if (a.find(':') != std::string::npos) {
     if (a == "::1") return "loopback";
@@ -81,6 +96,11 @@ std::string classify(const std::string& a) {
 
 // ---- DNS ------------------------------------------------------------------
 
+// dnsName reads a possibly compressed DNS name starting at off, and advances off
+// past it in the original position.
+//
+// Compression pointers can point anywhere, including at themselves, so the
+// number of jumps is limited.
 bool dnsName(const u8* m, std::size_t n, std::size_t& off, std::string& out) {
   out.clear();
   std::size_t pos = off;
@@ -112,6 +132,7 @@ bool dnsName(const u8* m, std::size_t n, std::size_t& off, std::string& out) {
   }
 }
 
+// dnsType names a DNS record type.
 std::string dnsType(unsigned t) {
   switch (t) {
     case 1: return "A"; case 2: return "NS"; case 5: return "CNAME"; case 6: return "SOA";
@@ -122,6 +143,9 @@ std::string dnsType(unsigned t) {
   }
 }
 
+// analyzeDns decodes a DNS or mDNS message. A and AAAA answers are kept so that
+// the UI can later show hostnames instead of addresses. Implausible record
+// counts mean this is not DNS after all.
 bool analyzeDns(const u8* m, std::size_t n, PacketInfo& p) {
   if (n < 12) return false;
   unsigned id = be16(m), flags = be16(m + 2), qd = be16(m + 4), an = be16(m + 6), ns = be16(m + 8),
@@ -189,11 +213,13 @@ bool analyzeDns(const u8* m, std::size_t n, PacketInfo& p) {
 
 // ---- HTTP -----------------------------------------------------------------
 
+// startsWith reports whether the bytes begin with the C string s.
 bool startsWith(const u8* d, std::size_t n, const char* s) {
   std::size_t l = std::strlen(s);
   return n >= l && std::memcmp(d, s, l) == 0;
 }
 
+// looksHttp checks for a request method or status line.
 bool looksHttp(const u8* d, std::size_t n) {
   static const char* pre[] = {"GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE ",
                               "HTTP/1.", "M-SEARCH ", "NOTIFY "};
@@ -201,6 +227,9 @@ bool looksHttp(const u8* d, std::size_t n) {
   return false;
 }
 
+// analyzeHttp reads the start line and headers of a cleartext HTTP (or SSDP)
+// message. Along the way it flags login URLs and session cookies and records
+// Basic and Bearer credentials.
 // Returns offset of the body (or n if headers continue past this segment).
 std::size_t analyzeHttp(const u8* d, std::size_t n, PacketInfo& p, const char* name) {
   std::string s(reinterpret_cast<const char*>(d), std::min<std::size_t>(n, 8192));
@@ -259,10 +288,14 @@ std::size_t analyzeHttp(const u8* d, std::size_t n, PacketInfo& p, const char* n
 
 // ---- IRC ------------------------------------------------------------------
 
+// IrcLine is one IRC message split into its optional ":prefix", the command and
+// the rest.
 struct IrcLine {
   std::string prefix, cmd, params;
 };
 
+// parseIrcLine splits a line and accepts it only if the command is a numeric
+// reply or a known verb. Being strict avoids calling every text protocol IRC.
 bool parseIrcLine(const std::string& line0, IrcLine& out) {
   std::string line = line0;
   if (!line.empty() && line[0] == '@') {  // IRCv3 message tags
@@ -292,6 +325,7 @@ bool parseIrcLine(const std::string& line0, IrcLine& out) {
   return false;
 }
 
+// ircNumeric explains the common three-digit server replies.
 std::string ircNumeric(const std::string& c) {
   static const struct { const char* n; const char* d; } t[] = {
       {"001", "welcome: registration complete"}, {"002", "server host/version info"}, {"003", "server creation date"},
@@ -306,11 +340,13 @@ std::string ircNumeric(const std::string& c) {
   return "numeric reply";
 }
 
+// upper returns an ASCII upper-cased copy.
 std::string upper(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
   return s;
 }
 
+// nickOf extracts the nickname from a "nick!user@host" prefix.
 std::string nickOf(const std::string& prefix) { return prefix.substr(0, prefix.find('!')); }
 
 // Every non-empty line must parse as IRC, otherwise this is not IRC.
@@ -368,6 +404,7 @@ bool analyzeIrc(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- TLS ------------------------------------------------------------------
 
+// tlsVersion names a protocol version number.
 std::string tlsVersion(unsigned v) {
   switch (v) {
     case 0x0300: return "SSL 3.0"; case 0x0301: return "TLS 1.0"; case 0x0302: return "TLS 1.1";
@@ -376,6 +413,8 @@ std::string tlsVersion(unsigned v) {
   }
 }
 
+// Cursor reads a TLS structure from left to right. Call ok() or skip() before
+// u8_() or u16(): the readers themselves do not check.
 struct Cursor {
   const u8* d;
   std::size_t n, pos = 0;
@@ -385,12 +424,16 @@ struct Cursor {
   unsigned u16() { unsigned v = be16(d + pos); pos += 2; return v; }
 };
 
+// looksTls checks for a plausible TLS record header.
 bool looksTls(const u8* d, std::size_t n) {
   return n >= 5 && d[0] >= 20 && d[0] <= 23 && d[1] == 3 && d[2] <= 4 && be16(d + 3) <= 16645 + 256;
 }
 
+// isGrease spots the reserved values (RFC 8701) that clients add at random.
+// They are left out of fingerprints so these stay stable.
 bool isGrease(unsigned v) { return (v & 0x0f0f) == 0x0a0a && (v >> 8) == (v & 0xff); }
 
+// cipherName names the cipher suites worth recognising, noting weak ones.
 std::string cipherName(unsigned c) {
   switch (c) {
     case 0x1301: return "TLS_AES_128_GCM_SHA256";
@@ -411,6 +454,7 @@ std::string cipherName(unsigned c) {
   }
 }
 
+// derLen reads an ASN.1 DER length (up to two bytes of it) and advances j.
 bool derLen(const u8* d, std::size_t n, std::size_t& j, std::size_t& len) {
   if (j >= n) return false;
   u8 b = d[j++];
@@ -451,6 +495,9 @@ void certNames(const u8* d, std::size_t n, std::vector<std::string>& cns, std::v
   }
 }
 
+// tlsClientHello extracts what the client asks for: SNI, ALPN, versions and
+// cipher suites. It also computes the JA3 fingerprint, which identifies the
+// client software from the shape of its hello.
 void tlsClientHello(const u8* b, std::size_t n, PacketInfo& p) {
   Cursor c{b, n, 0};
   if (!c.ok(2 + 32 + 1)) return;
@@ -535,6 +582,8 @@ void tlsClientHello(const u8* b, std::size_t n, PacketInfo& p) {
   p.clientLegacyOnly = !cl.empty() && !modern;
 }
 
+// tlsServerHello records the version and cipher the server chose. TLS 1.3 hides
+// its real version in an extension, which takes precedence.
 void tlsServerHello(const u8* b, std::size_t n, PacketInfo& p) {
   Cursor c{b, n, 0};
   if (!c.ok(2 + 32 + 1)) return;
@@ -561,6 +610,10 @@ void tlsServerHello(const u8* b, std::size_t n, PacketInfo& p) {
   p.summary = "ServerHello  " + neg + "  " + cipherName(cs);
 }
 
+// tlsCertificate pulls names and validity dates out of the leaf certificate.
+//
+// This is a byte scan for the relevant ASN.1 patterns, not an X.509 parser. It
+// is good enough to describe a certificate, never to validate one.
 void tlsCertificate(const u8* b, std::size_t n, std::size_t fullLen, PacketInfo& p) {
   if (n < 6) return;
   std::size_t chain = (std::size_t(b[0]) << 16) | (std::size_t(b[1]) << 8) | b[2];
@@ -626,6 +679,7 @@ void tlsHandshakeMessages(const u8* b, std::size_t avail, PacketInfo& p, bool fi
   }
 }
 
+// analyzeTls walks up to eight TLS records in one segment.
 void analyzeTls(const u8* d, std::size_t n, PacketInfo& p) {
   static const char* rec[] = {"ChangeCipherSpec", "Alert", "Handshake", "Application Data (encrypted)"};
   p.proto = "TLS";
@@ -668,6 +722,8 @@ void scanFormCreds(const std::string& body, PacketInfo& p) {
 
 // ---- DHCP -----------------------------------------------------------------
 
+// analyzeDhcp decodes a DHCP message (recognised by its magic cookie) and the
+// options that say who is asking for what.
 bool analyzeDhcp(const u8* d, std::size_t n, PacketInfo& p) {
   if (n < 241 || d[236] != 0x63 || d[237] != 0x82 || d[238] != 0x53 || d[239] != 0x63) return false;
   static const char* types[] = {"?", "Discover", "Offer", "Request", "Decline", "ACK", "NAK", "Release", "Inform"};
@@ -696,6 +752,8 @@ bool analyzeDhcp(const u8* d, std::size_t n, PacketInfo& p) {
 
 // ---- text extraction ------------------------------------------------------
 
+// extractStrings collects runs of printable text, like strings(1), skipping runs
+// with too few letters to mean anything.
 void extractStrings(const u8* d, std::size_t n, PacketInfo& p) {
   const std::size_t kMin = 5, kMaxStrings = 100, kMaxLen = 600;
   std::string run;
@@ -715,6 +773,7 @@ void extractStrings(const u8* d, std::size_t n, PacketInfo& p) {
   flush();
 }
 
+// tcpMeaning turns TCP flags into a sentence.
 std::string tcpMeaning(unsigned f, std::size_t payload) {
   bool syn = f & 0x02, ack = f & 0x10, fin = f & 0x01, rst = f & 0x04, psh = f & 0x08;
   if (syn && !ack) return "connection request (handshake step 1 of 3)";
@@ -727,6 +786,7 @@ std::string tcpMeaning(unsigned f, std::size_t payload) {
   return "";
 }
 
+// icmpMeaning turns an ICMP type into a sentence.
 std::string icmpMeaning(int t, bool v6) {
   if (!v6) {
     switch (t) {
@@ -746,6 +806,7 @@ std::string icmpMeaning(int t, bool v6) {
 
 }  // namespace
 
+// analyze adds the notes common to all packets, then looks inside the payload.
 void analyze(const u8* f, std::size_t n, std::size_t wireLen, PacketInfo& p) {
   // Frame
   std::string frame = "Frame: " + num(wireLen ? wireLen : n) + " bytes on wire";
@@ -798,12 +859,19 @@ void analyze(const u8* f, std::size_t n, std::size_t wireLen, PacketInfo& p) {
   analyzePayload(f + p.payloadOff, p.payloadLen, p);
 }
 
+// The next three functions expose internal helpers to the decryption and
+// HTTP-reassembly code, which find these structures outside single packets.
 void analyzeTlsHandshake(const u8* body, std::size_t n, PacketInfo& p) { tlsHandshakeMessages(body, n, p, true); }
 
 std::string classifyAddress(const std::string& ip) { return classify(ip); }
 
 void scanFormCredentials(const std::string& body, PacketInfo& p) { scanFormCreds(body, p); }
 
+// analyzePayload identifies the application protocol of one payload.
+//
+// The order of the tests matters: port-specific binary protocols first, then
+// those recognisable from their first bytes, and the looser text and TLS checks
+// last.
 void analyzePayload(const u8* pl, std::size_t pn, PacketInfo& p) {
   if (pn == 0) return;
   std::size_t textOff = 0;

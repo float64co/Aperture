@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Tests for DEFLATE/gzip/zlib decompression and HPACK decoding.
+
 #include <cassert>
 #include <iostream>
 
@@ -8,6 +12,7 @@
 
 using namespace aperture;
 
+// fromHex decodes the test vectors.
 static std::string fromHex(const std::string& h) {
   crypto::Bytes b = crypto::fromHex(h);
   return std::string(b.begin(), b.end());

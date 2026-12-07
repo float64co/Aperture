@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Getting data out of Aperture: packet lists as CSV / JSON / text, and downloaded HTTP objects as files.
 #include <string>
@@ -8,6 +9,7 @@
 
 namespace aperture {
 
+// ExportFormat is the layout of an exported packet list.
 enum class ExportFormat { Csv, Json, Text };
 // Chooses by file extension: .csv, .json, anything else is plain text.
 ExportFormat exportFormatFor(const std::string& path);

@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// The capture thread: read, decode, filter, record, queue.
+
 #include "session/session.hpp"
 
 #include <chrono>
@@ -7,6 +11,8 @@
 
 namespace aperture {
 
+// Session::start opens the source, pushes as much of the capture filter as it
+// can into the kernel, and launches the thread.
 bool Session::start(const SessionOptions& opt, std::string& err) {
   if (!opt.captureFilter.empty()) {
     filter_ = Filter::compile(opt.captureFilter, err);
@@ -38,6 +44,7 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
   return true;
 }
 
+// Session::stop joins the thread before closing what it uses.
 void Session::stop() {
   running_ = false;
   if (th_.joinable()) th_.join();
@@ -45,6 +52,8 @@ void Session::stop() {
   if (src_) src_->close();
 }
 
+// Session::run is the thread body. The kernel filter may let extra packets
+// through, so the full filter is applied again here.
 void Session::run() {
   while (running_) {
     if (buffered() >= kMaxInbox) {  // UI is behind: wait rather than grow without bound
@@ -78,6 +87,7 @@ void Session::run() {
   eof_ = src_->finished();
 }
 
+// Session::drain moves queued packets to the caller.
 std::size_t Session::drain(std::vector<DecodedPacket>& out, std::size_t max) {
   std::lock_guard<std::mutex> lk(mu_);
   std::size_t n = 0;
@@ -89,6 +99,7 @@ std::size_t Session::drain(std::vector<DecodedPacket>& out, std::size_t max) {
   return n;
 }
 
+// Recording state is shared with the capture thread and guarded by recMu_.
 bool Session::startRecording(const RecorderOptions& opt, std::string& err) {
   std::lock_guard<std::mutex> lk(recMu_);
   recError_.clear();

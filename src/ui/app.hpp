@@ -1,4 +1,8 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The public face of the interactive UI: the options it accepts and the one
+// function that runs it.
+
 #include <string>
 
 #include "core/intel.hpp"

@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Tests for what leaves the program: comments, CSV/JSON/text export, pcapng
+// files and extracted HTTP objects.
+
 #include <cassert>
 #include <filesystem>
 #include <fstream>
@@ -13,9 +18,11 @@
 using namespace aperture;
 namespace fs = std::filesystem;
 
+// slurp reads a whole file; has is a substring test.
 static std::string slurp(const std::string& p) { std::ifstream f(p, std::ios::binary); return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>()); }
 static bool has(const std::string& h, const std::string& n) { return h.find(n) != std::string::npos; }
 
+// loadPcap feeds a capture file through the decoder into a Store.
 static void loadPcap(Store& st, const std::string& path) {
   PcapReader r;
   std::string err;

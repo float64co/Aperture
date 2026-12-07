@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Address text parsing (no OS headers; works everywhere).
 #include <cctype>
@@ -8,6 +9,8 @@
 
 namespace aperture {
 
+// parseIpv4 parses dotted-quad text into a host-order 32-bit value. Trailing
+// characters make it fail.
 inline bool parseIpv4(const std::string& s, std::uint32_t& out) {
   unsigned o[4];
   char tail;
@@ -17,6 +20,8 @@ inline bool parseIpv4(const std::string& s, std::uint32_t& out) {
   return true;
 }
 
+// parseIpv6 parses colon-hex text, including one "::" run of zeros, into 16
+// bytes. Embedded dotted-quad and zone ids are not accepted.
 inline bool parseIpv6(const std::string& s, std::uint8_t out[16]) {
   if (s.find(':') == std::string::npos) return false;
   auto groups = [](const std::string& t, std::vector<unsigned>& g) {

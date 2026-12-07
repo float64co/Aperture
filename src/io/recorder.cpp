@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Writing the capture to disk as it happens, with optional rotation.
+
 #include "io/recorder.hpp"
 
 #include <cstdio>
@@ -6,6 +10,7 @@
 
 namespace aperture {
 
+// Recorder::open resets the counters and starts the first file.
 bool Recorder::open(const RecorderOptions& opt, std::string& err) {
   close();
   opt_ = opt;
@@ -18,6 +23,7 @@ bool Recorder::open(const RecorderOptions& opt, std::string& err) {
   return true;
 }
 
+// Recorder::nextName numbers and timestamps rotated files.
 std::string Recorder::nextName(const RawPacket* first) {
   if (!opt_.maxBytes && opt_.maxSeconds <= 0) return opt_.path;
   namespace fs = std::filesystem;
@@ -31,6 +37,8 @@ std::string Recorder::nextName(const RawPacket* first) {
   return out.string();
 }
 
+// Recorder::startFile switches files and deletes those beyond the ring size.
+// Only files this run created are ever deleted.
 bool Recorder::startFile(const RawPacket* first) {
   writer_.close();
   std::string name = nextName(first);
@@ -49,6 +57,7 @@ bool Recorder::startFile(const RawPacket* first) {
   return true;
 }
 
+// Recorder::write rotates if due, then writes the packet.
 bool Recorder::write(const RawPacket& p) {
   if (!active_) return false;
   const bool bySize = opt_.maxBytes && writer_.bytesWritten() >= opt_.maxBytes;

@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Known-answer tests: FIPS 197, FIPS 180-4, RFC 4231, RFC 5869, GCM spec test cases, RFC 8439, RFC 9001.
 #include <cassert>
 #include <cstring>
@@ -7,9 +9,11 @@
 
 using namespace aperture::crypto;
 
+// S and H convert between text, bytes and hex to keep the vectors readable.
 static Bytes S(const std::string& s) { return Bytes(s.begin(), s.end()); }
 static std::string H(const Bytes& b) { return toHex(b); }
 
+// Every expected value comes from the cited standard, never from this code.
 int main() {
   // SHA-2
   Bytes abc = S("abc");

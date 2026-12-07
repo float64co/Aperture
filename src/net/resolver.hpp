@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Background reverse-DNS lookups. Disabled by default: every lookup is a DNS query that
 // leaves this machine (and shows up on the network you're sniffing).
@@ -11,6 +12,8 @@
 
 namespace aperture {
 
+// Resolver looks names up on its own thread, because a lookup can block for
+// seconds.
 class Resolver {
  public:
   Resolver();

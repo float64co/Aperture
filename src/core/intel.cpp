@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Loading and querying the user's blocklist and GeoIP table.
+
 #include "core/intel.hpp"
 
 #include <algorithm>
@@ -10,6 +14,7 @@
 namespace aperture {
 namespace {
 
+// lower and trim tidy up lines read from the data files.
 std::string lower(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -19,6 +24,7 @@ std::string trim(const std::string& s) {
   return a == std::string::npos ? "" : s.substr(a, b - a + 1);
 }
 
+// parseCidr parses "a.b.c.d" or "a.b.c.d/n" into a network address and mask.
 bool parseCidr(const std::string& text, std::uint32_t& addr, std::uint32_t& mask) {
   std::size_t sl = text.find('/');
   std::uint32_t a;
@@ -37,6 +43,8 @@ bool parseCidr(const std::string& text, std::uint32_t& addr, std::uint32_t& mask
 
 }  // namespace
 
+// Blocklist::load sorts each entry into networks, IPv6 addresses, fingerprints
+// or domain names according to its shape.
 bool Blocklist::load(const std::string& path, std::string& err) {
   std::ifstream in(path);
   if (!in) { err = "cannot open " + path; return false; }
@@ -63,6 +71,7 @@ bool Blocklist::load(const std::string& path, std::string& err) {
   return true;
 }
 
+// Blocklist::matchIp checks IPv4 against every network, IPv6 by exact address.
 bool Blocklist::matchIp(const std::string& ip, std::string& label) const {
   std::uint32_t a;
   if (parseIpv4(ip, a)) {
@@ -75,6 +84,7 @@ bool Blocklist::matchIp(const std::string& ip, std::string& label) const {
   return true;
 }
 
+// Blocklist::matchName tries the name, then each parent domain.
 bool Blocklist::matchName(const std::string& name, std::string& label) const {
   std::string n = lower(name);
   while (!n.empty()) {
@@ -94,6 +104,7 @@ bool Blocklist::matchJa3(const std::string& hash, std::string& label) const {
   return true;
 }
 
+// GeoDb::load reads the CSV and sorts the ranges by start address for lookup.
 bool GeoDb::load(const std::string& path, std::string& err) {
   std::ifstream in(path);
   if (!in) { err = "cannot open " + path; return false; }
@@ -128,6 +139,8 @@ bool GeoDb::load(const std::string& path, std::string& err) {
   return true;
 }
 
+// GeoDb::lookup binary-searches, then steps back a few entries so that a small
+// range nested in a larger one does not hide the larger one.
 bool GeoDb::lookup(const std::string& ip, Info& out) const {
   std::uint32_t a;
   if (v_.empty() || !parseIpv4(ip, a)) return false;

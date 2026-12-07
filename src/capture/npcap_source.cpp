@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Windows backend (Npcap). See npcap_source.hpp.
 #ifdef _WIN32
 #include "capture/npcap_source.hpp"
@@ -16,6 +18,7 @@ struct BpfProgram { unsigned bf_len; BpfInsn* bf_insns; };
 struct PcapAddr;
 struct PcapIf { PcapIf* next; char* name; char* description; PcapAddr* addresses; unsigned flags; };
 
+// Api holds the functions looked up in wpcap.dll.
 struct Api {
   HMODULE dll = nullptr;
   void* (*open_live)(const char*, int, int, int, char*) = nullptr;
@@ -57,6 +60,7 @@ Api& api() { static Api a; return a; }
 
 }  // namespace
 
+// listInterfaces asks Npcap for its devices.
 std::vector<InterfaceInfo> listInterfaces() {
   std::vector<InterfaceInfo> out;
   std::string err;
@@ -75,6 +79,8 @@ std::vector<InterfaceInfo> listInterfaces() {
   return out;
 }
 
+// NpcapSource::open starts a promiscuous capture. Only Ethernet is accepted,
+// because the decoder assumes it.
 bool NpcapSource::open(const std::string& iface, std::string& err) {
   if (!api().load(err)) return false;
   std::string dev = iface;
@@ -95,6 +101,7 @@ bool NpcapSource::open(const std::string& iface, std::string& err) {
   return true;
 }
 
+// NpcapSource::next copies out one packet.
 bool NpcapSource::next(RawPacket& out, int) {
   if (!pcap_) return false;
   PcapPkthdr* h = nullptr;
@@ -108,6 +115,8 @@ bool NpcapSource::next(RawPacket& out, int) {
   return true;
 }
 
+// NpcapSource::setKernelFilter installs a program. Npcap has no "detach", so an
+// empty program becomes one that accepts everything.
 bool NpcapSource::setKernelFilter(const std::vector<BpfInsn>& prog, std::string& err) {
   if (!pcap_ || !api().setfilter) { err = "capture is not open"; return false; }
   static BpfInsn empty[1] = {{0x06, 0, 0, 262144}};  // ret #262144: accept all

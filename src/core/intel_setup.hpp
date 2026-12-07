@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// Connecting the user's blocklist and GeoIP options to a Store.
+
 #include "core/intel.hpp"
 #include "core/store.hpp"
 

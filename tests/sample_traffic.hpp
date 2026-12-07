@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // A scripted capture that exercises most of Aperture: used by tools/mksample (examples/sample.pcap)
 // and by the tests, so the shipped sample and the tests can never drift apart.

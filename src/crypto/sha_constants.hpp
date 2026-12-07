@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Generated: fractional parts of cube/square roots of the first primes (FIPS 180-4). Do not edit.
 #include <cstdint>

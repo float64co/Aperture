@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Tests for the Store and the file layer: flows, TCP analysis, filtering, search,
+// stream following, pcap/pcapng, recording and eviction.
+
 #include <cassert>
 #include <cstdio>
 #include <iostream>
@@ -12,6 +17,7 @@
 
 using namespace aperture;
 
+// mk wraps frame bytes as a packet captured at time t.
 static RawPacket mk(const pb::Bytes& b, double t) {
   RawPacket p;
   p.ts = std::chrono::system_clock::time_point{} + std::chrono::seconds(1767268800) +
@@ -21,11 +27,13 @@ static RawPacket mk(const pb::Bytes& b, double t) {
   return p;
 }
 
+// hasExpert searches a packet's TCP problem notes.
 static bool hasExpert(const Captured& c, const std::string& s) {
   for (auto& e : c.expert) if (e.find(s) != std::string::npos) return true;
   return false;
 }
 
+// flowOn finds a flow by port.
 static const Flow* flowOn(const Store& st, unsigned port) {
   for (auto& f : st.flows()) if (f.ipProto == 6 && (f.pa == port || f.pb == port)) return &f;
   return nullptr;

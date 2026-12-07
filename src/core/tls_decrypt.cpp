@@ -1,3 +1,15 @@
+// (C) Float64 2016 MIT license
+
+// Passive TLS decryption.
+//
+// Nothing here breaks TLS: without the secrets from the key log, a connection
+// stays unreadable. With them the steps are:
+//
+//  1. find the ClientHello and ServerHello (client random, version, suite);
+//  2. look up the secrets for that client random;
+//  3. derive keys, by HKDF for TLS 1.3 or the PRF key block for TLS 1.2;
+//  4. open each record with the AEAD, tracking the record sequence number.
+
 #include "core/tls_decrypt.hpp"
 
 #include <cstring>
@@ -18,6 +30,7 @@ using fmt::be16;
 
 // ---- key log -----------------------------------------------------------------------------
 
+// lowerHex normalises hex text used as a map key.
 std::string lowerHex(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -26,6 +39,8 @@ std::string lowerHex(std::string s) {
 // ---- suites ------------------------------------------------------------------------------
 
 enum class Aead { Gcm128, Gcm256, Chacha };
+
+// Suite describes one supported cipher suite.
 struct Suite {
   unsigned id;
   const char* name;
@@ -51,19 +66,23 @@ const Suite kSuites[] = {
     {0xccaa, "DHE-RSA-CHACHA20-POLY1305", Aead::Chacha, crypto::Hash::Sha256, false},
 };
 
+// findSuite looks up a suite id for the protocol version in use.
 const Suite* findSuite(unsigned id, bool tls13) {
   for (auto& s : kSuites) if (s.id == id && s.tls13 == tls13) return &s;
   return nullptr;
 }
 
+// keyLen is the AEAD key size in bytes.
 std::size_t keyLen(Aead a) { return a == Aead::Gcm128 ? 16 : 32; }
 
+// open authenticates and decrypts with whichever AEAD the suite uses.
 bool open(Aead a, const Bytes& key, const u8 nonce[12], const Bytes& aad, const u8* ct, std::size_t n, Bytes& plain) {
   return a == Aead::Chacha ? crypto::chachaPolyOpen(key, nonce, aad, ct, n, plain) : crypto::aesGcmOpen(key, nonce, aad, ct, n, plain);
 }
 
 // ---- records ------------------------------------------------------------------------------
 
+// Rec locates one TLS record inside a reassembled stream.
 struct Rec {
   unsigned type, version;
   std::size_t off, bodyOff, len;
@@ -86,6 +105,7 @@ bool nextRecord(const DirData& d, std::size_t& pos, Rec& r) {
   return true;
 }
 
+// Hello is what is needed from a ClientHello or ServerHello.
 struct Hello {
   bool ok = false;
   std::string random;  // 32 bytes
@@ -135,12 +155,14 @@ Hello findHello(const DirData& d, unsigned wantType) {
   return h;
 }
 
+// xorSeq mixes the record number into the nonce (RFC 8446, section 5.3).
 void xorSeq(u8 nonce[12], std::uint64_t seq) {
   for (int i = 0; i < 8; ++i) nonce[11 - i] ^= static_cast<u8>(seq >> (8 * i));
 }
 
 struct Dec13 { Bytes key, iv; };
 
+// derive13 expands a TLS 1.3 traffic secret into a key and IV.
 Dec13 derive13(const Suite& s, const Bytes& secret) {
   Dec13 d;
   d.key = crypto::hkdfExpandLabel(s.hash, secret, "key", {}, keyLen(s.aead));
@@ -148,6 +170,7 @@ Dec13 derive13(const Suite& s, const Bytes& secret) {
   return d;
 }
 
+// noteHandshake describes a decrypted handshake message for its packet.
 void noteHandshake(TlsDecrypted& out, std::uint64_t no, const std::string& plain, int role) {
   PacketInfo tmp;
   analyzeTlsHandshake(reinterpret_cast<const u8*>(plain.data()), plain.size(), tmp);
@@ -156,6 +179,7 @@ void noteHandshake(TlsDecrypted& out, std::uint64_t no, const std::string& plain
   for (auto& l : tmp.notes) n.push_back(l);
 }
 
+// addRecord files a plaintext record according to its type.
 void addRecord(TlsDecrypted& out, int role, std::uint64_t no, unsigned type, std::string plain) {
   DecRecord r;
   r.role = role;
@@ -176,6 +200,11 @@ void addRecord(TlsDecrypted& out, int role, std::uint64_t no, unsigned type, std
   out.records.push_back(std::move(r));
 }
 
+// decrypt13 decrypts one direction of TLS 1.3.
+//
+// The handshake and application phases use different keys, and the switch is not
+// visible on the wire. So when the current key fails, the next one is tried with
+// its sequence number reset.
 void decrypt13(const DirData& d, int role, const Suite& s, const KeyLog::Secrets& k, TlsDecrypted& out) {
   std::vector<Dec13> phases;
   const Bytes& hs = role == 0 ? k.cHs : k.sHs;
@@ -214,6 +243,8 @@ void decrypt13(const DirData& d, int role, const Suite& s, const KeyLog::Secrets
   }
 }
 
+// decrypt12 decrypts one direction of TLS 1.2, where encryption starts after
+// ChangeCipherSpec. GCM sends part of the nonce in each record.
 void decrypt12(const DirData& d, int role, const Suite& s, const Bytes& keyBlock, TlsDecrypted& out) {
   const std::size_t kl = keyLen(s.aead), il = s.aead == Aead::Chacha ? 12 : 4;
   // key_block = client_write_key | server_write_key | client_write_IV | server_write_IV
@@ -255,6 +286,7 @@ void decrypt12(const DirData& d, int role, const Suite& s, const Bytes& keyBlock
 
 // ---- KeyLog ------------------------------------------------------------------------------------
 
+// KeyLog::parse reads "LABEL client_random secret" lines.
 bool KeyLog::parse(const std::string& text) {
   bool added = false;
   std::istringstream in(text);
@@ -286,6 +318,7 @@ bool KeyLog::load(const std::string& path, std::string& err) {
   return true;
 }
 
+// KeyLog::refresh picks up secrets appended since the last read.
 bool KeyLog::refresh() {
   if (path_.empty()) return false;
   std::error_code ec;
@@ -305,6 +338,8 @@ const KeyLog::Secrets* KeyLog::find(const std::string& hex) const {
 
 // ---- decryption ----------------------------------------------------------------------------------
 
+// decryptStreams works out which direction is the client, then runs the steps
+// described at the top of this file.
 TlsDecrypted decryptStreams(const DirData dir[2], const KeyLog& keys) {
   TlsDecrypted out;
   int cd = -1;

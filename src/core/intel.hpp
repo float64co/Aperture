@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Data you bring: a blocklist (addresses, networks, domains, JA3 fingerprints) and a GeoIP/ASN table.
 // Aperture ships no threat or location data of its own; both are plain text files.
@@ -41,6 +42,7 @@ class GeoDb {
   std::vector<Entry> v_;
 };
 
+// IntelOptions carries the command-line choices to applyIntel().
 // What the command line can ask for.
 struct IntelOptions {
   std::vector<std::string> blocklists;  // --blocklist FILE (repeatable)

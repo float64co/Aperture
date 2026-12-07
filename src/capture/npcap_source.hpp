@@ -1,4 +1,7 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The Windows live-capture backend.
+
 #include "capture/capture_source.hpp"
 
 namespace aperture {

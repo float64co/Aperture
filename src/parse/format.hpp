@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Small byte/address formatting helpers shared by the decoder and the analyzer.
 #include <cctype>
@@ -11,17 +12,21 @@ namespace fmt {
 
 using u8 = std::uint8_t;
 
+// be16 and be32 read big-endian (network order) integers. The caller must
+// already have checked that enough bytes remain.
 inline unsigned be16(const u8* p) { return (unsigned(p[0]) << 8) | p[1]; }
 inline std::uint32_t be32(const u8* p) {
   return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
 }
 
+// hex formats v as zero-padded lower-case hexadecimal.
 inline std::string hex(unsigned v, int width) {
   char b[16];
   std::snprintf(b, sizeof b, "%0*x", width, v);
   return b;
 }
 
+// fmtMac, fmtV4 and fmtV6 render 6, 4 and 16 raw bytes as address text.
 inline std::string fmtMac(const u8* p) {
   char b[24];
   std::snprintf(b, sizeof b, "%02x:%02x:%02x:%02x:%02x:%02x", p[0], p[1], p[2], p[3], p[4], p[5]);
@@ -34,6 +39,8 @@ inline std::string fmtV4(const u8* p) {
   return b;
 }
 
+// fmtV6 follows the usual compression rule: the longest run of two or more zero
+// groups becomes "::". Filters rely on this form being canonical.
 inline std::string fmtV6(const u8* p) {
   unsigned g[8];
   for (int i = 0; i < 8; ++i) g[i] = be16(p + 2 * i);
@@ -95,6 +102,8 @@ inline std::string printable(const std::string& in) {
   return out;
 }
 
+// urlDecode reverses application/x-www-form-urlencoded escaping. Malformed
+// escapes are copied through unchanged.
 inline std::string urlDecode(const std::string& in) {
   std::string out;
   for (std::size_t i = 0; i < in.size(); ++i) {

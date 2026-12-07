@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Deterministic mutation fuzzing: the decoders, filter compiler/evaluator, BPF compiler, pcap reader and
 // packet store all take untrusted bytes or text, so none of them may crash or hang on garbage.
 // Run it under -DAPERTURE_SANITIZE=ON to also catch out-of-bounds reads and undefined behaviour.
@@ -21,9 +23,11 @@
 
 using namespace aperture;
 
+// A fixed seed makes any failure reproducible.
 static std::mt19937_64 rng(0xF10A7064ull);
 static unsigned rnd(unsigned n) { return n ? static_cast<unsigned>(rng() % n) : 0; }
 
+// mutate damages an input, sometimes splicing in parts of other inputs.
 static pb::Bytes mutate(const pb::Bytes& base, const std::vector<pb::Bytes>& pool) {
   pb::Bytes b = base;
   switch (rnd(7)) {

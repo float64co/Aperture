@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Tests for reading the ClientHello out of QUIC Initial packets.
+
 #include <cassert>
 #include <iostream>
 

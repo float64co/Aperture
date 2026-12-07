@@ -1,3 +1,5 @@
+# (C) Float64 2016 MIT license
+
 cmake_minimum_required(VERSION 3.16)
 project(aperture VERSION 0.2.0
         DESCRIPTION "A fast terminal packet sniffer with a clickable ncurses UI. Live Linux capture (AF_PACKET), pcap/pcapng files, kernel BPF filters, flows, TCP stream follow, and cleartext-credential spotting. C++17."

@@ -1,9 +1,14 @@
+// (C) Float64 2016 MIT license
+
+// Applying the --blocklist, --geoip and --allow-countries options to a Store.
+
 #include "core/intel_setup.hpp"
 
 #include <cctype>
 
 namespace aperture {
 
+// applyIntel is shared by the UI and the batch commands.
 bool applyIntel(Store& store, const IntelOptions& opt, std::string& err) {
   if (!opt.blocklists.empty()) {
     auto bl = std::make_shared<Blocklist>();

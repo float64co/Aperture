@@ -1,8 +1,15 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// Application-layer analysis: names the protocol, writes the one-line summary,
+// explains the packet in plain language, and collects the facts that filters and
+// security findings rely on.
+
 #include "parse/decode.hpp"
 
 namespace aperture {
 
+// analyze fills p.notes and p.strings, and refines p.proto and p.summary, for a
+// frame that decode() has already split into layers.
 // Fills p.notes / p.strings and refines p.proto / p.summary (HTTP, TLS, DNS, ...).
 void analyze(const std::uint8_t* frame, std::size_t len, std::size_t wireLen, PacketInfo& p);
 

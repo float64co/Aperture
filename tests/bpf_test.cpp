@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Cross-checks the BPF compiler against the userspace filter using a tiny cBPF interpreter.
 #include <cassert>
 #include <iostream>
@@ -43,6 +45,8 @@ static std::uint32_t run(const std::vector<aperture::BpfInsn>& p, const Bytes& p
   return 0;
 }
 
+// Each case compiles a filter, runs the program on sample frames, and compares
+// the verdicts with the userspace evaluator's.
 int main() {
   std::vector<Bytes> pkts = {
       tcp4("10.0.0.1", "93.184.216.34", 51234, 443, 0x18, 1, 1, tlsClientHello("example.com")),

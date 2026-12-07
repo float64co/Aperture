@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Per-flow deep analysis on demand: TLS decryption (when a key log is loaded) and application decoding
 // (HTTP/1.x, HTTP/2). Results are cached and refreshed as the flow grows.
@@ -12,6 +13,7 @@
 
 namespace aperture {
 
+// FlowAnalysis is the cached result for one flow.
 struct FlowAnalysis {
   std::size_t packetCount = 0;
   std::chrono::steady_clock::time_point computed{};
@@ -20,6 +22,8 @@ struct FlowAnalysis {
   bool appFromTls = false;  // `app` was decoded from decrypted TLS data
 };
 
+// FlowAnalyzer does the expensive per-flow work only when asked, and remembers
+// the answer.
 class FlowAnalyzer {
  public:
   bool loadKeyLog(const std::string& path, std::string& err);

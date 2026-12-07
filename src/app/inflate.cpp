@@ -1,3 +1,10 @@
+// (C) Float64 2016 MIT license
+
+// A small DEFLATE decompressor, so that the project needs no zlib.
+//
+// Output is capped, which defends against "decompression bombs": tiny inputs
+// that expand enormously.
+
 #include "app/inflate.hpp"
 
 #include <cstdint>
@@ -6,6 +13,8 @@
 namespace aperture {
 namespace {
 
+// Bits reads the input least significant bit first. Reading past the end sets
+// eof and does not fail by itself.
 struct Bits {
   const std::uint8_t* p;
   std::size_t n, pos = 0;  // pos in bits
@@ -21,6 +30,8 @@ struct Bits {
   }
 };
 
+// Huffman is a canonical code stored as the number of codes of each length plus
+// the symbols in order, which is all decoding needs.
 struct Huffman {
   std::uint16_t count[16] = {0};
   std::vector<std::uint16_t> symbol;
@@ -57,11 +68,14 @@ struct Huffman {
   }
 };
 
+// Base values and extra bit counts for match lengths and distances (RFC 1951,
+// section 3.2.5).
 const std::uint16_t kLenBase[] = {3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
 const std::uint16_t kLenExtra[] = {0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
 const std::uint16_t kDistBase[] = {1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577};
 const std::uint16_t kDistExtra[] = {0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
 
+// codes decodes the literals and back-references of one block.
 bool codes(Bits& b, std::string& out, const Huffman& lit, const Huffman& dist, std::size_t maxOut) {
   for (;;) {
     int sym = lit.decode(b);
@@ -86,6 +100,8 @@ bool codes(Bits& b, std::string& out, const Huffman& lit, const Huffman& dist, s
 
 }  // namespace
 
+// inflateRaw decodes blocks of the three kinds: stored, fixed Huffman and
+// dynamic Huffman.
 bool inflateRaw(const std::string& in, std::string& out, std::size_t maxOut) {
   Bits b{reinterpret_cast<const std::uint8_t*>(in.data()), in.size()};
   out.clear();
@@ -147,6 +163,7 @@ bool inflateRaw(const std::string& in, std::string& out, std::size_t maxOut) {
   return true;
 }
 
+// gunzip skips the gzip header and its optional fields.
 bool gunzip(const std::string& in, std::string& out, std::size_t maxOut) {
   out.clear();
   if (in.size() < 18 || static_cast<std::uint8_t>(in[0]) != 0x1f || static_cast<std::uint8_t>(in[1]) != 0x8b || in[2] != 8) return false;
@@ -163,6 +180,7 @@ bool gunzip(const std::string& in, std::string& out, std::size_t maxOut) {
   return inflateRaw(in.substr(pos), out, maxOut);
 }
 
+// zlibDecompress checks the two-byte zlib header.
 bool zlibDecompress(const std::string& in, std::string& out, std::size_t maxOut) {
   out.clear();
   if (in.size() < 6 || (static_cast<std::uint8_t>(in[0]) & 0x0f) != 8) return false;

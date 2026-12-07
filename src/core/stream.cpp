@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// TCP stream reassembly. Packets arrive duplicated, reordered or not at all, so
+// segments are placed by sequence number rather than by arrival.
+
 #include "core/stream.hpp"
 
 #include <algorithm>
@@ -5,6 +10,7 @@
 namespace aperture {
 namespace {
 
+// Seg is one segment's payload. It points into the Store's packet data.
 struct Seg {
   std::int64_t seq;  // relative to the direction's base sequence number
   std::uint64_t no;  // packet it came from
@@ -12,6 +18,7 @@ struct Seg {
   std::size_t len;
 };
 
+// Run is a piece of one direction after stitching.
 struct Run {
   int dir;
   std::uint64_t key;  // ordering key when interleaving the two directions
@@ -78,6 +85,8 @@ std::vector<Run> stitch(const Store& store, const Flow& f, std::uint64_t& missin
 
 }  // namespace
 
+// reassemble concatenates each direction, recording gap positions and which
+// packet each part came from.
 Reassembled reassemble(const Store& store, std::uint32_t flowId) {
   Reassembled r;
   const Flow* f = store.flow(flowId);
@@ -94,6 +103,8 @@ Reassembled reassemble(const Store& store, std::uint32_t flowId) {
   return r;
 }
 
+// followStream produces the "follow stream" view: datagrams for UDP, and for
+// TCP the two directions interleaved in roughly the order they happened.
 Stream followStream(const Store& store, std::uint32_t flowId) {
   Stream s;
   const Flow* f = store.flow(flowId);

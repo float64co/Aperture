@@ -1,3 +1,12 @@
+// (C) Float64 2016 MIT license
+
+// Hashes, key derivation and the two AEAD ciphers, written to the published
+// standards: FIPS 180-4 (SHA-2), FIPS 197 (AES), SP 800-38D (GCM), RFC 5869
+// (HKDF) and RFC 8439 (ChaCha20-Poly1305).
+//
+// See crypto.hpp: this is for reading captured traffic only. Table lookups and
+// branches depend on secret data.
+
 #include "crypto/crypto.hpp"
 
 #include <algorithm>
@@ -13,12 +22,14 @@ using u8 = std::uint8_t;
 using u32 = std::uint32_t;
 using u64 = std::uint64_t;
 
+// Bit rotations.
 inline u32 ror32(u32 x, int n) { return (x >> n) | (x << (32 - n)); }
 inline u64 ror64(u64 x, int n) { return (x >> n) | (x << (64 - n)); }
 inline u32 rol32(u32 x, int n) { return (x << n) | (x >> (32 - n)); }
 
 // ---- SHA-256 -----------------------------------------------------------------
 
+// Sha256 is an incremental hash: update() any number of times, finish() once.
 struct Sha256 {
   u32 h[8];
   u8 buf[64];
@@ -70,6 +81,7 @@ struct Sha256 {
 
 // ---- SHA-384 / SHA-512 --------------------------------------------------------------
 
+// Sha512 also produces SHA-384, which differs in initial state and length.
 struct Sha512 {
   u64 h[8];
   u8 buf[128];
@@ -123,6 +135,7 @@ struct Sha512 {
   }
 };
 
+// digest hashes a whole buffer with the chosen function.
 Bytes digest(Hash h, const u8* d, std::size_t n) {
   if (h == Hash::Sha256) { Sha256 s; s.update(d, n); return s.finish(); }
   Sha512 s(true);
@@ -130,6 +143,7 @@ Bytes digest(Hash h, const u8* d, std::size_t n) {
   return s.finish(48);
 }
 
+// blockSize is needed by HMAC.
 std::size_t blockSize(Hash h) { return h == Hash::Sha256 ? 64 : 128; }
 
 }  // namespace
@@ -137,6 +151,7 @@ std::size_t blockSize(Hash h) { return h == Hash::Sha256 ? 64 : 128; }
 Bytes sha256(const u8* d, std::size_t n) { return digest(Hash::Sha256, d, n); }
 Bytes sha384(const u8* d, std::size_t n) { return digest(Hash::Sha384, d, n); }
 
+// hmac is RFC 2104.
 Bytes hmac(Hash h, const Bytes& key, const u8* d, std::size_t n) {
   const std::size_t bs = blockSize(h);
   Bytes k = key;
@@ -152,6 +167,7 @@ Bytes hmac(Hash h, const Bytes& key, const u8* d, std::size_t n) {
   return digest(h, outer.data(), outer.size());
 }
 
+// HKDF turns shared secrets into keys; the TLS variants follow.
 Bytes hkdfExtract(Hash h, const Bytes& salt, const Bytes& ikm) {
   Bytes s = salt.empty() ? Bytes(hashLen(h), 0) : salt;
   return hmac(h, s, ikm.data(), ikm.size());
@@ -198,6 +214,7 @@ Bytes tls12Prf(Hash h, const Bytes& secret, const std::string& label, const Byte
 
 namespace {
 
+// AesTables holds the S-box, computed at first use.
 struct AesTables {
   u8 sbox[256];
   AesTables() {
@@ -215,10 +232,12 @@ struct AesTables {
 };
 const AesTables& tables() { static AesTables t; return t; }
 
+// xtime multiplies by two in AES's finite field.
 inline u8 xtime(u8 x) { return static_cast<u8>((x << 1) ^ ((x & 0x80) ? 0x1b : 0)); }
 
 }  // namespace
 
+// Aes::Aes expands the key into round keys.
 Aes::Aes(const u8* key, std::size_t keyLen) {
   const auto& S = tables().sbox;
   const int nk = static_cast<int>(keyLen / 4);
@@ -242,6 +261,8 @@ Aes::Aes(const u8* key, std::size_t keyLen) {
   for (int r = 0; r <= rounds_; ++r) std::memcpy(rk_[r], &w[static_cast<std::size_t>(r) * 16], 16);
 }
 
+// Aes::encryptBlock is the only direction needed: GCM decrypts by encrypting
+// counter blocks.
 void Aes::encryptBlock(const u8 in[16], u8 out[16]) const {
   const auto& S = tables().sbox;
   u8 s[16];
@@ -271,6 +292,7 @@ void Aes::encryptBlock(const u8 in[16], u8 out[16]) const {
 
 namespace {
 
+// Block is a 128-bit element of GCM's field.
 struct Block { u64 hi = 0, lo = 0; };
 
 Block load(const u8* p) {
@@ -279,6 +301,7 @@ Block load(const u8* p) {
   return b;
 }
 
+// gmul multiplies two elements bit by bit.
 // Multiplication in GF(2^128) with the GCM bit ordering (NIST SP 800-38D, algorithm 1).
 Block gmul(Block x, Block y) {
   Block z, v = y;
@@ -293,6 +316,7 @@ Block gmul(Block x, Block y) {
   return z;
 }
 
+// Ghash accumulates GCM's authentication hash.
 struct Ghash {
   Block h, y;
   void absorb(const u8* d, std::size_t n) {
@@ -306,6 +330,7 @@ struct Ghash {
   }
 };
 
+// ctr applies the counter-mode keystream.
 void ctr(const Aes& aes, const u8 j0[16], const u8* in, std::size_t n, u8* out) {
   u8 cb[16];
   std::memcpy(cb, j0, 16);
@@ -318,6 +343,7 @@ void ctr(const Aes& aes, const u8 j0[16], const u8* in, std::size_t n, u8* out) 
   }
 }
 
+// gcmTag computes the authentication tag.
 void gcmTag(const Aes& aes, const u8 j0[16], const Bytes& aad, const u8* ct, std::size_t n, u8 tag[16]) {
   u8 zero[16] = {0}, hk[16];
   aes.encryptBlock(zero, hk);
@@ -339,6 +365,7 @@ void gcmTag(const Aes& aes, const u8 j0[16], const Bytes& aad, const u8* ct, std
 
 }  // namespace
 
+// aesGcmOpen verifies the tag before releasing any plaintext.
 bool aesGcmOpen(const Bytes& key, const u8 nonce[12], const Bytes& aad, const u8* ct, std::size_t ctLen, Bytes& plain) {
   if (ctLen < 16 || (key.size() != 16 && key.size() != 32)) return false;
   const std::size_t n = ctLen - 16;
@@ -371,6 +398,7 @@ Bytes aesGcmSeal(const Bytes& key, const u8 nonce[12], const Bytes& aad, const B
 
 namespace {
 
+// chachaBlock produces 64 bytes of keystream.
 void chachaBlock(const u8 key[32], u32 counter, const u8 nonce[12], u8 out[64]) {
   static const u8 sigma[16] = {'e', 'x', 'p', 'a', 'n', 'd', ' ', '3', '2', '-', 'b', 'y', 't', 'e', ' ', 'k'};
   u32 st[16];
@@ -398,6 +426,7 @@ void chachaBlock(const u8 key[32], u32 counter, const u8 nonce[12], u8 out[64]) 
   }
 }
 
+// chachaXor encrypts or decrypts, which are the same operation.
 void chachaXor(const u8 key[32], u32 counter, const u8 nonce[12], const u8* in, std::size_t n, u8* out) {
   for (std::size_t i = 0; i < n; i += 64, ++counter) {
     u8 ks[64];
@@ -407,6 +436,8 @@ void chachaXor(const u8 key[32], u32 counter, const u8 nonce[12], const u8* in, 
   }
 }
 
+// Poly1305 is the one-time authenticator, using 26-bit limbs so products fit in
+// 64 bits.
 // Poly1305 with 26-bit limbs (after poly1305-donna-32).
 struct Poly1305 {
   u32 r[5], h[5] = {0, 0, 0, 0, 0}, pad[4];
@@ -486,6 +517,7 @@ struct Poly1305 {
   }
 };
 
+// chachaTag lays out the AEAD's authenticated data as RFC 8439 requires.
 void chachaTag(const u8 key[32], const u8 nonce[12], const Bytes& aad, const u8* ct, std::size_t n, u8 tag[16]) {
   u8 block0[64];
   chachaBlock(key, 0, nonce, block0);
@@ -524,6 +556,7 @@ Bytes chachaPolySeal(const Bytes& key, const u8 nonce[12], const Bytes& aad, con
   return out;
 }
 
+// fromHex returns an empty result for anything that is not valid hex.
 Bytes fromHex(const std::string& hex) {
   Bytes out;
   auto val = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1; };

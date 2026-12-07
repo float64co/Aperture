@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Listing network interfaces on Linux, with details read from sysfs.
+
 #include <net/if.h>
 
 #include <fstream>
@@ -8,6 +12,7 @@
 namespace aperture {
 namespace {
 
+// readLine returns the first line of a file, or "".
 std::string readLine(const std::string& path) {
   std::ifstream f(path);
   std::string s;
@@ -17,6 +22,7 @@ std::string readLine(const std::string& path) {
 
 }  // namespace
 
+// listInterfaces reports state, packet count and MAC address for each one.
 std::vector<InterfaceInfo> listInterfaces() {
   std::vector<InterfaceInfo> out;
   struct if_nameindex* list = ::if_nameindex();

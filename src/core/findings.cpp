@@ -1,3 +1,17 @@
+// (C) Float64 2016 MIT license
+
+// The security heuristics.
+//
+// observe() is called once per packet and fans out to one method per idea. A few
+// rules hold throughout:
+//
+//   - Time is the packet's capture time, never the wall clock, so replaying a
+//     file gives the same findings as watching it live.
+//   - Every finding has a de-duplication key. Seeing it again raises its count
+//     instead of adding another line.
+//   - The thresholds are judgement calls. A finding is a reason to look, not
+//     proof of an attack, and its text should say what innocent things look alike.
+
 #include "core/findings.hpp"
 
 #include <algorithm>
@@ -11,6 +25,7 @@
 namespace aperture {
 namespace {
 
+// seconds and secondsOf convert capture times to a number for window arithmetic.
 double seconds(const Captured& c) { return std::chrono::duration<double>(c.raw.ts.time_since_epoch()).count(); }
 double secondsOf(TimePoint tp) { return std::chrono::duration<double>(tp.time_since_epoch()).count(); }
 
@@ -24,6 +39,7 @@ std::int64_t daysFromCivil(int y, unsigned m, unsigned d) {
   return era * 146097 + static_cast<std::int64_t>(doe) - 719468;
 }
 
+// parseCertTime converts a certificate time to seconds since the epoch.
 bool parseCertTime(const std::string& t, std::int64_t& epoch) {  // YYYYMMDDhhmmss
   if (t.size() != 14) return false;
   auto n = [&](std::size_t a, std::size_t l) { return std::atoi(t.substr(a, l).c_str()); };
@@ -31,8 +47,11 @@ bool parseCertTime(const std::string& t, std::int64_t& epoch) {  // YYYYMMDDhhmm
   return true;
 }
 
+// prettyDate shortens a certificate time to YYYY-MM-DD.
 std::string prettyDate(const std::string& t) { return t.size() == 14 ? t.substr(0, 4) + "-" + t.substr(4, 2) + "-" + t.substr(6, 2) : t; }
 
+// entropyBytes is Shannon entropy in bits per byte. Text scores low; encrypted,
+// compressed or encoded data scores high.
 double entropyBytes(const std::uint8_t* d, std::size_t n) {
   if (!n) return 0;
   int freq[256] = {0};
@@ -43,6 +62,7 @@ double entropyBytes(const std::uint8_t* d, std::size_t n) {
 }
 double entropy(const std::string& s) { return entropyBytes(reinterpret_cast<const std::uint8_t*>(s.data()), s.size()); }
 
+// Small string helpers.
 std::string lowerStr(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -51,6 +71,7 @@ std::string lowerStr(std::string s) {
 bool startsWith(const std::string& s, const char* p) { return s.rfind(p, 0) == 0; }
 bool contains(const std::string& s, const char* p) { return s.find(p) != std::string::npos; }
 
+// endpoint formats one side of a packet as address:port.
 std::string endpoint(const PacketInfo& i, bool src) {
   return (src ? i.src : i.dst) + (i.hasPorts ? ":" + std::to_string(src ? i.sport : i.dport) : "");
 }
@@ -67,6 +88,7 @@ bool nameMatches(const std::string& want, const std::string& pattern) {
 
 }  // namespace
 
+// severityName is the label printed for each level.
 const char* severityName(Severity s) {
   switch (s) {
     case Severity::High: return "HIGH";
@@ -76,12 +98,15 @@ const char* severityName(Severity s) {
   }
 }
 
+// FindingsEngine::count counts findings at or above a severity.
 std::size_t FindingsEngine::count(Severity atLeast) const {
   std::size_t n = 0;
   for (auto& f : findings_) if (f.severity >= atLeast) ++n;
   return n;
 }
 
+// FindingsEngine::report adds a finding, or updates the one with the same key.
+// Its severity can rise but never fall.
 Finding& FindingsEngine::report(const std::string& key, Severity sev, const std::string& kind, const std::string& title, const std::string& detail,
                                 std::uint64_t pkt, std::uint32_t flow) {
   auto it = index_.find(key);
@@ -101,6 +126,7 @@ Finding& FindingsEngine::report(const std::string& key, Severity sev, const std:
   return findings_.back();
 }
 
+// FindingsEngine::kind classifies an address once and remembers the answer.
 const FindingsEngine::IpKind& FindingsEngine::kind(const std::string& ip) {
   auto it = kindCache_.find(ip);
   if (it != kindCache_.end()) return it->second;
@@ -115,8 +141,10 @@ const FindingsEngine::IpKind& FindingsEngine::kind(const std::string& ip) {
   return kindCache_.emplace(ip, k).first->second;
 }
 
+// RAISE is report() for the current packet c.
 #define RAISE(key, sev, kind, title, detail) report(key, sev, kind, title, detail, c.no, c.flowId)
 
+// FindingsEngine::observe runs every heuristic that applies to this packet.
 void FindingsEngine::observe(const Captured& c, const std::vector<Flow>& flows) {
   const PacketInfo& i = c.info;
   const double t = seconds(c);
@@ -166,6 +194,8 @@ void FindingsEngine::observe(const Captured& c, const std::vector<Flow>& flows) 
 
 // ---- scans and floods ---------------------------------------------------------------------------
 
+// synScan watches one source's SYNs over ten seconds: many ports on one host is
+// a port scan, one port on many hosts is a sweep.
 void FindingsEngine::synScan(const Captured& c, double t) {
   const PacketInfo& i = c.info;
   ScanState& st = scans_[i.src];
@@ -194,6 +224,7 @@ void FindingsEngine::synScan(const Captured& c, double t) {
   }
 }
 
+// synFlood counts SYNs arriving at one address:port.
 void FindingsEngine::synFlood(const Captured& c, double t) {
   const PacketInfo& i = c.info;
   const std::string target = i.dst + ":" + std::to_string(i.dport);
@@ -210,6 +241,7 @@ void FindingsEngine::synFlood(const Captured& c, double t) {
           std::to_string(fs.ev.size()) + " connection attempts from " + std::to_string(fs.srcs.size()) + " sources within 5 s. Many sources suggests spoofed addresses.");
 }
 
+// fanOut notices one host contacting an unusual number of others.
 void FindingsEngine::fanOut(const Captured& c, double t) {
   const PacketInfo& i = c.info;
   if (i.ipProto < 0 || kind(i.dst).group) return;
@@ -226,6 +258,8 @@ void FindingsEngine::fanOut(const Captured& c, double t) {
 
 // ---- layer 2 / ARP / NDP --------------------------------------------------------------------------
 
+// arp looks for scans and storms by sender, and for one IP address claimed by
+// more than one MAC, the mark of ARP poisoning.
 void FindingsEngine::arp(const Captured& c, double t) {
   const auto& d = c.raw.data;
   if (d.size() < 14 + 28) return;
@@ -264,6 +298,8 @@ void FindingsEngine::arp(const Captured& c, double t) {
   }
 }
 
+// ndp is the IPv6 counterpart: competing router advertisements and conflicting
+// neighbour advertisements.
 void FindingsEngine::ndp(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto != 58) return;
@@ -290,6 +326,7 @@ void FindingsEngine::ndp(const Captured& c) {
   }
 }
 
+// duplicateIp catches two machines sending real traffic from one LAN address.
 void FindingsEngine::duplicateIp(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto < 0 || i.v6 || c.raw.data.size() < 12 || !kind(i.src).lan) return;  // only addresses that belong on this LAN
@@ -307,6 +344,7 @@ void FindingsEngine::duplicateIp(const Captured& c) {
   }
 }
 
+// bogon flags source addresses that no sender can legitimately have.
 void FindingsEngine::bogon(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto < 0) return;
@@ -328,6 +366,7 @@ void FindingsEngine::bogon(const Captured& c) {
           "That is " + why + ", which can never be a real sender on a network. The packet is spoofed (often part of a flood or reflection attack) or a device is badly misconfigured.");
 }
 
+// ttlMix notices one address behaving like two operating systems.
 void FindingsEngine::ttlMix(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto != 6 || i.ttl < 0 || kind(i.src).group) return;
@@ -344,6 +383,8 @@ void FindingsEngine::ttlMix(const Captured& c) {
 
 // ---- DNS ------------------------------------------------------------------------------------------------
 
+// dns looks for data hidden in query names: very long or random-looking labels,
+// or a great many subdomains of one domain.
 void FindingsEngine::dns(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.summary.rfind("Query ", 0) != 0) return;
@@ -377,6 +418,7 @@ void FindingsEngine::dns(const Captured& c) {
                ". Data can be smuggled out inside DNS names; legitimate CDNs and trackers can look similar.", p.firstNo, c.flowId);
 }
 
+// dnsExtra covers floods of failed lookups and possible DNS rebinding.
 void FindingsEngine::dnsExtra(const Captured& c, double t) {
   const PacketInfo& i = c.info;
   if (i.proto != "DNS") return;
@@ -405,6 +447,8 @@ void FindingsEngine::dnsExtra(const Captured& c, double t) {
 
 // ---- TLS -------------------------------------------------------------------------------------------------
 
+// tls judges what the handshake reveals: old versions, weak ciphers, and
+// certificates that are expired, self-signed or for the wrong name.
 void FindingsEngine::tls(const Captured& c, const Flow* f) {
   const PacketInfo& i = c.info;
   if (i.tlsNegotiated.empty() && !i.clientHello && i.certNotAfter.empty()) return;  // the common case: nothing TLS-specific to say
@@ -467,6 +511,7 @@ void FindingsEngine::tls(const Captured& c, const Flow* f) {
 
 // ---- cleartext protocols and plain HTTP risks ------------------------------------------------------------
 
+// cleartext reports unencrypted protocols and risky use of plain HTTP.
 void FindingsEngine::cleartext(const Captured& c) {
   const PacketInfo& i = c.info;
   static const struct { const char* proto; Severity sev; const char* why; } kProtos[] = {
@@ -494,6 +539,7 @@ void FindingsEngine::cleartext(const Captured& c) {
           "Anyone who sees this cookie can take over the logged-in session without knowing the password (session hijacking).");
 }
 
+// wrongPort notices a protocol on a low port that belongs to something else.
 void FindingsEngine::wrongPort(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto != 6 || !i.hasPorts) return;
@@ -517,6 +563,8 @@ void FindingsEngine::wrongPort(const Captured& c) {
 
 // ---- connections and traffic shape ------------------------------------------------------------------------
 
+// connection watches how TCP connections fare: refused, reset, unanswered, or
+// mostly retransmission. The unanswered check runs once a second.
 void FindingsEngine::connection(const Captured& c, const Flow* f, const std::vector<Flow>& flows, double t) {
   const PacketInfo& i = c.info;
   if (!f || i.ipProto != 6) return;
@@ -560,6 +608,7 @@ void FindingsEngine::connection(const Captured& c, const Flow* f, const std::vec
   }
 }
 
+// beacon looks for connections repeating at suspiciously regular intervals.
 void FindingsEngine::beacon(const Captured& c, double t) {
   const PacketInfo& i = c.info;
   if (i.ipProto < 0 || !i.hasPorts || !kind(i.dst).pub) return;
@@ -580,6 +629,8 @@ void FindingsEngine::beacon(const Captured& c, double t) {
           std::to_string(v.size()) + " connections at almost exactly regular intervals. Malware checks in with its controller like this; so do legitimate updaters, monitors and keep-alive clients, so check what the destination is.");
 }
 
+// traffic looks at volume and shape: bulk one-way uploads, heavy DNS and ping
+// payloads that look like a tunnel.
 void FindingsEngine::traffic(const Captured& c, const Flow* f) {
   const PacketInfo& i = c.info;
   if (f && (i.ipProto == 6 || i.ipProto == 17)) {
@@ -608,6 +659,8 @@ void FindingsEngine::traffic(const Captured& c, const Flow* f) {
   }
 }
 
+// bruteForce counts failed logins, and for SSH, where failures are encrypted,
+// counts very short sessions instead.
 void FindingsEngine::bruteForce(const Captured& c, const Flow* f, double t) {
   const PacketInfo& i = c.info;
   std::string svc;
@@ -637,6 +690,7 @@ void FindingsEngine::bruteForce(const Captured& c, const Flow* f, double t) {
   }
 }
 
+// timing notes connections that wake after silence or stay open for hours.
 void FindingsEngine::timing(const Captured& c, const Flow* f, double t) {
   const PacketInfo& i = c.info;
   if (!f || (i.ipProto != 6 && i.ipProto != 17)) return;
@@ -653,6 +707,7 @@ void FindingsEngine::timing(const Captured& c, const Flow* f, double t) {
 
 // ---- data you bring: blocklist and GeoIP --------------------------------------------------------------------
 
+// intel checks traffic against the user's blocklist and allowed countries.
 void FindingsEngine::intel(const Captured& c) {
   const PacketInfo& i = c.info;
   if (blocklist_) {

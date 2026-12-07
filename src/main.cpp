@@ -1,3 +1,12 @@
+// (C) Float64 2016 MIT license
+
+// Command-line entry point.
+//
+// Aperture runs in one of two ways: the interactive UI (the default), or a batch
+// mode (-t, --findings, --export, --objects) that prints or writes results and
+// exits. Options are parsed here and filters and data files are checked before
+// anything takes over the screen.
+
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -20,12 +29,14 @@
 
 namespace {
 
+// Batch is the set of write-results-and-exit options.
 struct Batch {
   bool findings = false;
   std::string exportPath, objectsDir;
   bool any() const { return findings || !exportPath.empty() || !objectsDir.empty(); }
 };
 
+// usage prints the option summary.
 void usage(const char* argv0) {
   std::fprintf(stderr,
                "Aperture: a terminal packet sniffer\n\n"
@@ -59,6 +70,8 @@ void usage(const char* argv0) {
                argv0, argv0);
 }
 
+// runText captures or replays without the UI. A Store is built only if a batch
+// report needs one.
 int runText(const aperture::AppOptions& opt, const std::string& displayFilter, long count, double seconds, const Batch& batch, bool quiet) {
   aperture::SessionOptions so;
   so.iface = opt.iface;
@@ -149,6 +162,7 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
 
 }  // namespace
 
+// main parses the options and dispatches.
 int main(int argc, char** argv) {
   aperture::AppOptions opt;
   bool text = false;

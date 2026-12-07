@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// HPACK decoding: the Huffman code, the integer and string encodings, and the
+// static and dynamic tables of RFC 7541.
+
 #include "app/hpack.hpp"
 
 #include <memory>
@@ -7,12 +12,14 @@
 namespace aperture {
 namespace {
 
+// Node is a node of the Huffman decoding tree.
 // Binary decoding tree built once from the RFC's code table.
 struct Node {
   int child[2] = {-1, -1};
   int symbol = -1;
 };
 
+// tree builds the decoding tree on first use.
 const std::vector<Node>& tree() {
   static const std::vector<Node> t = [] {
     std::vector<Node> nodes(1);
@@ -33,6 +40,7 @@ const std::vector<Node>& tree() {
   return t;
 }
 
+// readInt reads an integer with an N-bit prefix (RFC 7541, section 5.1).
 bool readInt(const std::uint8_t*& p, const std::uint8_t* end, int prefix, std::uint64_t& v) {
   if (p >= end) return false;
   const unsigned mask = (1u << prefix) - 1;
@@ -49,6 +57,7 @@ bool readInt(const std::uint8_t*& p, const std::uint8_t* end, int prefix, std::u
   return false;
 }
 
+// readString reads a length-prefixed string, Huffman-coded or not.
 bool readString(const std::uint8_t*& p, const std::uint8_t* end, std::string& out) {
   if (p >= end) return false;
   bool huff = *p & 0x80;
@@ -63,6 +72,7 @@ bool readString(const std::uint8_t*& p, const std::uint8_t* end, std::string& ou
 
 }  // namespace
 
+// huffmanDecode walks the tree bit by bit.
 bool huffmanDecode(const std::uint8_t* d, std::size_t n, std::string& out) {
   out.clear();
   const auto& t = tree();
@@ -86,6 +96,8 @@ bool huffmanDecode(const std::uint8_t* d, std::size_t n, std::string& out) {
   return bitsSinceSymbol < 8 && onesOnly;  // padding must be a strict prefix of EOS (all ones)
 }
 
+// HpackDecoder::lookup resolves an index: 1-61 is the fixed table, above that the
+// dynamic one, newest first.
 bool HpackDecoder::lookup(std::size_t index, Header& h) const {
   if (index == 0) return false;
   if (index <= 61) {
@@ -98,6 +110,8 @@ bool HpackDecoder::lookup(std::size_t index, Header& h) const {
   return true;
 }
 
+// HpackDecoder::add inserts a header, evicting the oldest to make room. Each
+// entry is charged 32 bytes of overhead, as the RFC specifies.
 void HpackDecoder::add(const Header& h) {
   std::size_t sz = h.first.size() + h.second.size() + 32;
   while (!dyn_.empty() && size_ + sz > limit_) {
@@ -110,6 +124,8 @@ void HpackDecoder::add(const Header& h) {
   }
 }
 
+// HpackDecoder::decode handles the four representations, told apart by the top
+// bits of the first byte.
 bool HpackDecoder::decode(const std::uint8_t* d, std::size_t n, std::vector<Header>& out) {
   const std::uint8_t* p = d;
   const std::uint8_t* end = d + n;

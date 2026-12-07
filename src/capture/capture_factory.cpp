@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Choosing the capture backend at compile time.
+
 #include "capture/capture_source.hpp"
 
 #if defined(__linux__)
@@ -8,6 +12,7 @@
 
 namespace aperture {
 
+// makeCaptureSource returns the live backend for this platform.
 std::unique_ptr<CaptureSource> makeCaptureSource() {
 #if defined(__linux__)
   return std::make_unique<AfPacketSource>();

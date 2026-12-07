@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Tests for the security heuristics. Detecting attacks matters, and so does
+// staying quiet on ordinary traffic, so both are checked.
+
 #include <cassert>
 #include <iostream>
 
@@ -11,6 +16,7 @@
 
 using namespace aperture;
 
+// build loads scripted frames into a Store.
 static Store build(const std::vector<sample::Frame>& frames) {
   Store st;
   for (auto& f : frames) {
@@ -25,6 +31,7 @@ static Store build(const std::vector<sample::Frame>& frames) {
   return st;
 }
 
+// find looks up a finding by kind and, optionally, title text.
 static const Finding* find(const Store& st, const std::string& kind, const std::string& contains = "") {
   for (auto& f : st.findings())
     if (f.kind == kind && (f.title.find(contains) != std::string::npos || f.detail.find(contains) != std::string::npos)) return &f;

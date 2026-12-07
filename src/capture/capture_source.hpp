@@ -1,4 +1,9 @@
+// (C) Float64 2016 MIT license
 #pragma once
+// The boundary between Aperture and the operating system's capture facility.
+//
+// Everything above this interface is portable.
+
 #include <chrono>
 #include <cstdint>
 #include <memory>
@@ -9,6 +14,7 @@
 
 namespace aperture {
 
+// RawPacket is a frame as it came off the wire or out of a file.
 struct RawPacket {
   std::chrono::system_clock::time_point ts;
   std::vector<std::uint8_t> data;  // captured bytes, starting at the Ethernet header
@@ -16,6 +22,7 @@ struct RawPacket {
   std::string comment;             // user annotation (stored in pcapng files)
 };
 
+// InterfaceInfo describes an interface for the picker.
 struct InterfaceInfo {
   std::string name;
   std::string description;

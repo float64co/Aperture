@@ -1,4 +1,6 @@
 #!/bin/sh
+# (C) Float64 2016 MIT license
+
 # Install Aperture for all users into /usr/local.  Usage: ./install.sh [uninstall]
 #
 # /usr/local/bin/aperture is a small launcher. Members of the "aperture" group get the

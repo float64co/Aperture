@@ -1,3 +1,16 @@
+// (C) Float64 2016 MIT license
+
+// Compiling filters to classic BPF so the kernel can discard unwanted packets
+// before they are copied to us.
+//
+// It works in two stages:
+//
+//  1. lower() turns the filter tree into a tree of simple load-and-compare
+//     tests. Terms the kernel cannot express (names, text search, flows) are
+//     replaced by "true", so the program may keep too much but never too little.
+//  2. Gen emits instructions with symbolic jump labels, which are then resolved
+//     to the relative offsets BPF requires.
+
 #include "bpf/bpf.hpp"
 
 #include <memory>
@@ -12,6 +25,7 @@ namespace {
 struct K;
 using KP = std::shared_ptr<K>;
 
+// K is a node of the intermediate tree.
 struct K {
   enum T { And, Or, Not, True, Cmp } t = True;
   KP a, b;
@@ -24,6 +38,7 @@ struct K {
   std::uint32_t k = 0;
 };
 
+// mkK and the helpers below it are shorthand for building that tree.
 KP mkK(K::T t, KP a = nullptr, KP b = nullptr) {
   auto n = std::make_shared<K>();
   n->t = t; n->a = std::move(a); n->b = std::move(b);
@@ -49,6 +64,8 @@ KP cmpLen(char op, std::uint32_t k) {
   return n;
 }
 
+// The offsets used from here on assume an Ethernet frame: EtherType at 12, the
+// IPv4 header or IPv6 header at 14.
 KP ip4() { return cmpAbs(2, 12, '=', 0x0800); }
 KP ip6() { return cmpAbs(2, 12, '=', 0x86dd); }
 KP proto4(unsigned p) { return AND(ip4(), cmpAbs(1, 23, '=', p)); }
@@ -57,12 +74,15 @@ KP notFrag() { return cmpAbs(2, 20, '=', 0, 0x1fff); }
 KP l4Ports4() { return OR(OR(proto4(6), proto4(17)), proto4(132)); }
 KP l4Ports6() { return OR(OR(proto6(6), proto6(17)), proto6(132)); }
 
+// range tests a 16-bit field against an inclusive port range.
 KP range(bool ind, std::uint32_t off, unsigned lo, unsigned hi) {
   auto one = [&](char op, unsigned v) { return ind ? cmpInd(2, off, op, v) : cmpAbs(2, off, op, v); };
   if (lo == hi) return one('=', lo);
   return AND(one('g', lo), one('l', hi));
 }
 
+// portNode matches ports on IPv4 (whose header length varies, hence indirect
+// loads, and where later fragments have no ports) and on IPv6.
 KP portNode(const FNode& n) {
   auto v4 = [&](std::uint32_t off) { return AND(AND(l4Ports4(), notFrag()), range(true, off, n.lo, n.hi)); };
   auto v6 = [&](std::uint32_t off) { return AND(l4Ports6(), range(false, off, n.lo, n.hi)); };
@@ -71,10 +91,13 @@ KP portNode(const FNode& n) {
   return n.dir == FNode::Src ? src() : n.dir == FNode::Dst ? dst() : OR(src(), dst());
 }
 
+// be32 reads a big-endian word from an address.
 std::uint32_t be32(const std::uint8_t* p) {
   return (std::uint32_t(p[0]) << 24) | (std::uint32_t(p[1]) << 16) | (std::uint32_t(p[2]) << 8) | p[3];
 }
 
+// lowerLeaf translates a single term, or returns nullptr if it cannot run in the
+// kernel.
 // Returns nullptr when the term can't be expressed in BPF (caller treats it as "maybe").
 KP lowerLeaf(const FNode& n) {
   switch (n.kind) {
@@ -136,8 +159,11 @@ KP lowerLeaf(const FNode& n) {
   }
 }
 
+// Lowered is a translated subtree. exact is false when it accepts more than the
+// original, which also means it must never be negated.
 struct Lowered { KP k; bool exact; };
 
+// lower translates a subtree and counts how many terms made it into the kernel.
 Lowered lower(const FNode& n, int& pushed, int& total) {
   switch (n.kind) {
     case FNode::True: return {mkK(K::True), true};
@@ -174,11 +200,14 @@ enum : std::uint16_t {
   LD_W_LEN = 0x80, LDX_MSH = 0xb1, AND_K = 0x54, JA = 0x05, JEQ = 0x15, JGT = 0x25, JGE = 0x35, RET_K = 0x06
 };
 
+// Insn is an instruction whose jump targets are still labels.
 struct Insn {
   BpfInsn raw{};
   int jt = -1, jf = -1, ja = -1;  // label ids
 };
 
+// Gen emits code for the tree. gen() is told where to jump on true and on false,
+// which gives short-circuit And, Or and Not without extra instructions.
 class Gen {
  public:
   std::vector<Insn> code;
@@ -223,6 +252,7 @@ class Gen {
 
 }  // namespace
 
+// compileBpf runs both stages and resolves the jumps.
 bool compileBpf(const Filter& f, BpfProgram& out, std::string& err) {
   out = {};
   if (!f.root()) return true;  // match everything

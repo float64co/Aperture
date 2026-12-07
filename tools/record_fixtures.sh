@@ -1,4 +1,6 @@
 #!/bin/sh
+# (C) Float64 2016 MIT license
+
 # Re-records tests/fixtures/*.pcap + *.keys from real curl + Go TLS sessions. Needs: go, curl, unshare.
 #   cd tools/tlssrv && go mod init tlssrv && go build -o /tmp/tlssrv .   (once)
 #   unshare -Urn tools/record_fixtures.sh build/aperture /tmp/tlssrv tests/fixtures
@@ -6,6 +8,8 @@
 ip link set lo up
 PH=$1; SRV=$2; OUT=$3
 rm -f $OUT/*.pcap $OUT/*.keys
+
+# record captures one curl session against the server and keeps its key log.
 record() {  # name, server args, curl args...
   name=$1; shift; sargs=$1; shift
   $SRV $sargs -keylog $OUT/$name.keys -addr 127.0.0.1:8443 > /dev/null 2>&1 &

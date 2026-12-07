@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Passive security heuristics over the packets as they arrive. These are hints worth a look, not verdicts.
 #include <chrono>
@@ -17,9 +18,11 @@ namespace aperture {
 struct Captured;
 struct Flow;
 
+// Severity ranks how urgently a finding deserves a look.
 enum class Severity { Info = 0, Low, Medium, High };
 const char* severityName(Severity s);
 
+// Finding is one thing worth a person's attention.
 struct Finding {
   std::uint32_t id = 0;
   Severity severity = Severity::Info;
@@ -31,6 +34,9 @@ struct Finding {
   std::uint64_t count = 1;     // how many times it was observed
 };
 
+// FindingsEngine watches packets one at a time and keeps just enough history to
+// recognise patterns across them: scans, floods, spoofing, tunnelling, weak TLS
+// and so on. Each private method below the public interface is one heuristic.
 class FindingsEngine {
  public:
   void observe(const Captured& c, const std::vector<Flow>& flows);

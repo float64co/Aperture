@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// Tests for the filter language: what matches, what is rejected, and that the
+// shipped preset files all compile.
+
 #include <cassert>
 #include <iostream>
 
@@ -7,6 +12,7 @@
 
 using namespace pb;
 
+// P is a decoded sample packet that filters can be tried against.
 struct P {
   Bytes raw;
   aperture::PacketInfo info;
@@ -23,6 +29,7 @@ struct P {
   }
 };
 
+// bad reports whether an expression is rejected with a message.
 static bool bad(const std::string& expr) {
   std::string err;
   bool failed = !aperture::Filter::compile(expr, err);

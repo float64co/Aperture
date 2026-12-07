@@ -1,3 +1,8 @@
+// (C) Float64 2016 MIT license
+
+// The Store: ingesting packets, grouping them into flows, TCP expert analysis,
+// statistics, filtering, marking and text search.
+
 #include "core/store.hpp"
 
 #include <algorithm>
@@ -6,16 +11,20 @@
 namespace aperture {
 namespace {
 
+// icontains searches case-insensitively for an already lower-cased needle.
 bool icontains(const std::string& hay, const std::string& needle) {
   return std::search(hay.begin(), hay.end(), needle.begin(), needle.end(), [](char a, char b) {
            return std::tolower(static_cast<unsigned char>(a)) == b;
          }) != hay.end();
 }
 
+// num is shorthand for std::to_string.
 std::string num(std::uint64_t v) { return std::to_string(v); }
 
 }  // namespace
 
+// Store::target gathers what a filter may inspect. The lookup callbacks borrow
+// this Store, so the result must not outlive it.
 FilterTarget Store::target(const Captured& c) const {
   FilterTarget t;
   t.info = &c.info;
@@ -35,17 +44,23 @@ FilterTarget Store::target(const Captured& c) const {
   return t;
 }
 
+// Store::passes reports whether a packet belongs in the visible list.
 bool Store::passes(const Captured& c) const {
   if (c.flowId && hidden_.count(c.flowId)) return false;
   return !filter_ || filter_->matches(target(c));
 }
 
+// Store::find is a constant-time lookup: the numbers in the deque are
+// consecutive, so the number gives the index.
 const Captured* Store::find(std::uint64_t no) const {
   if (pkts_.empty() || no < pkts_.front().no || no > pkts_.back().no) return nullptr;
   return &pkts_[static_cast<std::size_t>(no - pkts_.front().no)];
 }
 Captured* Store::findMutable(std::uint64_t no) { return const_cast<Captured*>(find(no)); }
 
+// Store::add ingests one packet: learn names and credentials from it, place it
+// in a flow, update statistics, run the security heuristics, evict the oldest
+// packet if full, and show it if it passes the filter.
 void Store::add(RawPacket&& raw, PacketInfo&& info) {
   Captured c;
   c.no = nextNo_++;
@@ -73,6 +88,8 @@ void Store::add(RawPacket&& raw, PacketInfo&& info) {
   if (passes(pkts_.back())) visible_.push_back(pkts_.back().no);
 }
 
+// Store::trackFlow finds or creates the packet's flow. The key orders the two
+// endpoints, so both directions land in the same flow.
 void Store::trackFlow(Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto < 0) return;
@@ -132,6 +149,10 @@ void Store::trackQuic(Captured& c) {
   }
 }
 
+// Store::trackTcp compares each segment with what its direction should send next
+// and records anything odd as an "expert" note. Sequence numbers wrap, so they
+// are compared through signed 32-bit differences. It also drives the flow's
+// connection state.
 void Store::trackTcp(Flow& f, int d, Captured& c) {
   const PacketInfo& i = c.info;
   FlowDir& me = f.dir[d];
@@ -194,6 +215,9 @@ void Store::trackTcp(Flow& f, int d, Captured& c) {
   if (f.state.empty()) f.state = "TCP";
 }
 
+// Store::updateStats feeds the statistics screen. The host and service tables
+// are capped so that a scan cannot grow them without limit, and the per-second
+// counts live in a fixed ring.
 void Store::updateStats(const Captured& c) {
   const std::uint64_t bytes = c.raw.wireLen ? c.raw.wireLen : c.raw.data.size();
   stats_.packets++;
@@ -217,6 +241,7 @@ void Store::updateStats(const Captured& c) {
   if (sec > lastSec_ || stats_.packets == 1) lastSec_ = sec;
 }
 
+// Store::top returns the n biggest entries by bytes.
 std::vector<std::pair<std::string, Counter>> Store::top(const std::unordered_map<std::string, Counter>& m, std::size_t n) const {
   std::vector<std::pair<std::string, Counter>> v(m.begin(), m.end());
   std::sort(v.begin(), v.end(), [](auto& a, auto& b) { return a.second.bytes != b.second.bytes ? a.second.bytes > b.second.bytes : a.first < b.first; });
@@ -224,6 +249,7 @@ std::vector<std::pair<std::string, Counter>> Store::top(const std::unordered_map
   return v;
 }
 
+// Store::packetsPerSecond reads the ring for the traffic graph.
 std::vector<unsigned> Store::packetsPerSecond(int seconds) const {
   std::vector<unsigned> out;
   if (seconds > kRing) seconds = kRing;
@@ -235,6 +261,7 @@ std::vector<unsigned> Store::packetsPerSecond(int seconds) const {
   return out;
 }
 
+// Store::addCredential records a credential once.
 bool Store::addCredential(const Credential& c) {
   std::string key = std::to_string(c.no) + '\x01' + c.kind + '\x01' + c.detail;
   if (!credKeys_.insert(key).second) return false;
@@ -242,6 +269,8 @@ bool Store::addCredential(const Credential& c) {
   return true;
 }
 
+// Store::learnedFrom and nameFor translate an address to a hostname, preferring
+// what DNS answers in the capture said over live reverse lookups.
 std::string Store::learnedFrom(const std::string& ip, std::uint64_t* no) const {
   auto it = names_.find(ip);
   if (it == names_.end()) return "";
@@ -255,6 +284,8 @@ std::string Store::nameFor(const std::string& ip) const {
   return n;
 }
 
+// Store::setFilter applies a new display filter. A bad expression leaves the old
+// one in force.
 bool Store::setFilter(const std::string& expr, std::string& err) {
   auto f = Filter::compile(expr, err);
   if (!f) return false;
@@ -269,6 +300,8 @@ void Store::refilter() {
   for (auto& c : pkts_) if (passes(c)) visible_.push_back(c.no);
 }
 
+// Marks, comments and hidden flows. Each re-runs the filter only if the change
+// could alter what is visible.
 void Store::toggleMark(std::uint64_t no) {
   Captured* c = findMutable(no);
   if (!c) return;
@@ -289,6 +322,8 @@ std::size_t Store::markedCount() const { return marks_.size(); }
 void Store::hideFlow(std::uint32_t id) { if (id) { hidden_.insert(id); refilter(); } }
 void Store::unhideAll() { if (!hidden_.empty()) { hidden_.clear(); refilter(); } }
 
+// Store::findText is the "find" command: it searches everything readable about a
+// packet, then the raw payload bytes.
 int Store::findText(const std::string& needle, int from, int dir) const {
   if (needle.empty() || visible_.empty()) return -1;
   std::string n = needle;

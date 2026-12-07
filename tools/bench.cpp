@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // Throughput check: how many packets/second can decode() and Store::add() sustain?
 #include <chrono>
 #include <cstdio>
@@ -6,6 +8,7 @@
 #include "parse/decode.hpp"
 #include "sample_traffic.hpp"
 
+// Prints the rate; there is no pass or fail.
 int main() {
   auto frames = sample::traffic();
   const int rounds = 40000;  // x ~44 frames

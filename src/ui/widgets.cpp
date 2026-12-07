@@ -1,3 +1,11 @@
+// (C) Float64 2016 MIT license
+
+// The reusable pieces of the interface: title bar, pager, line editor and list
+// picker, plus number formatting.
+//
+// Each interactive widget runs its own loop until dismissed, redrawing from
+// scratch so that resizes need no special handling beyond readKey().
+
 #include "ui/widgets.hpp"
 
 #include "ui/curses_compat.hpp"
@@ -10,6 +18,7 @@
 
 namespace aperture {
 
+// wrapText breaks at spaces where it can.
 std::vector<std::string> wrapText(std::string s, int width) {
   std::vector<std::string> out;
   if (width < 8) { out.push_back(s); return out; }
@@ -26,6 +35,7 @@ std::vector<std::string> wrapText(std::string s, int width) {
   return out;
 }
 
+// Human-readable counts, sizes and durations.
 std::string fmtCount(std::uint64_t v) {
   std::string s = std::to_string(v), out;
   for (std::size_t i = 0; i < s.size(); ++i) {
@@ -55,6 +65,7 @@ std::string fmtDuration(double s) {
   return b;
 }
 
+// readKey is the only place that reads the keyboard.
 int readKey() {
   const int ch = getch();
 #ifdef PDCURSES
@@ -68,6 +79,7 @@ int readKey() {
   return ch;
 }
 
+// drawTitleBar paints row 0.
 void drawTitleBar(const std::string& crumb) {
   attron(COLOR_PAIR(kTitle));
   mvhline(0, 0, ' ', COLS);
@@ -78,6 +90,7 @@ void drawTitleBar(const std::string& crumb) {
   attroff(COLOR_PAIR(kBrand));
 }
 
+// runPager scrolls a list of lines, rebuilding it when the width changes.
 std::uint64_t runPager(const std::string& crumb, const std::function<std::vector<StyledLine>(int)>& build,
                        bool selectable, const std::string& hint) {
   std::vector<StyledLine> lines = build(COLS);
@@ -148,6 +161,8 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
   }
 }
 
+// readLine edits one line on the bottom row. It returns false if cancelled, and
+// leaves text unchanged.
 bool readLine(const std::string& label, std::string& text, std::vector<std::string>& history,
               const std::function<std::string(const std::string&)>& validate) {
   std::string buf = text;
@@ -231,6 +246,7 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
   return accepted;
 }
 
+// pickList shows a centred box of choices.
 int pickList(const std::string& title, std::vector<std::string> items, int initial,
              const std::function<bool(std::vector<std::string>&)>& refresh) {
   int sel = std::clamp(initial, 0, std::max(0, static_cast<int>(items.size()) - 1)), top = 0;

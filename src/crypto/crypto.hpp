@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // Small, dependency-free crypto for decrypting captured traffic (TLS records, QUIC Initial packets).
 // Decrypt-only use: these are NOT constant-time and must not be used to protect secrets.

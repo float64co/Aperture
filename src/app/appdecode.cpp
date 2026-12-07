@@ -1,3 +1,10 @@
+// (C) Float64 2016 MIT license
+
+// Decoding HTTP/1.x and HTTP/2 from reassembled streams.
+//
+// Only the trustworthy prefix of a stream is parsed: once bytes are missing,
+// message boundaries can no longer be found.
+
 #include "app/appdecode.hpp"
 
 #include <algorithm>
@@ -14,6 +21,7 @@ namespace {
 
 using u8 = std::uint8_t;
 
+// Small string and header helpers.
 std::string lower(std::string s) {
   for (auto& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
   return s;
@@ -29,6 +37,7 @@ std::string trim(const std::string& s) {
   return a == std::string::npos ? "" : s.substr(a, b - a + 1);
 }
 
+// printableHead is a safe one-line preview of a body.
 std::string printableHead(const std::string& s, std::size_t max) {
   std::string out;
   for (unsigned char c : s) {
@@ -40,6 +49,8 @@ std::string printableHead(const std::string& s, std::size_t max) {
 
 // ---- objects ---------------------------------------------------------------------------------
 
+// decodeBody undoes Content-Encoding. If that fails, whatever can be salvaged is
+// kept and the note says what happened.
 void decodeBody(HttpObject& o, const std::string& raw) {
   o.wireBytes = raw.size();
   std::string enc = lower(o.contentEncoding);
@@ -58,6 +69,7 @@ void decodeBody(HttpObject& o, const std::string& raw) {
   o.note = enc + " compression is not supported: raw bytes saved";
 }
 
+// extFor guesses a file extension from a content type.
 const char* extFor(const std::string& type) {
   static const struct { const char* t; const char* e; } m[] = {
       {"text/html", ".html"}, {"text/plain", ".txt"}, {"text/css", ".css"}, {"text/javascript", ".js"},
@@ -69,6 +81,7 @@ const char* extFor(const std::string& type) {
   return "";
 }
 
+// finishObject derives a safe file name from the request path.
 void finishObject(HttpObject& o, const std::string& path) {
   std::string name = path.substr(0, path.find_first_of("?#"));
   name = name.substr(name.rfind('/') == std::string::npos ? 0 : name.rfind('/') + 1);
@@ -79,8 +92,10 @@ void finishObject(HttpObject& o, const std::string& path) {
   o.filename = name;
 }
 
+// credNote formats the line shown against a packet.
 std::string credNote(const std::string& kind, const std::string& detail) { return "!! CREDENTIAL (" + kind + "): " + detail; }
 
+// requestCreds records secrets, and whether each was in the URL.
 // Credentials in a decoded request: auth headers, query string, form body.
 void requestCreds(const std::vector<Header>& hdr, const std::string& path, const std::string& body, std::uint64_t no, AppDecoded& out) {
   PacketInfo tmp;
@@ -104,6 +119,7 @@ void requestCreds(const std::vector<Header>& hdr, const std::string& path, const
   }
 }
 
+// noteCookie parses a Set-Cookie header.
 // Set-Cookie: name=value; Path=/; Secure; HttpOnly
 void noteCookie(const std::string& header, const std::string& host, std::uint64_t no, AppDecoded& out) {
   FoundCookie c;
@@ -124,6 +140,7 @@ void noteCookie(const std::string& header, const std::string& host, std::uint64_
 
 // ---- HTTP/1.x -----------------------------------------------------------------------------------
 
+// H1Msg is one HTTP/1.x request or response.
 struct H1Msg {
   std::string method, target, status, reason;  // request: method/target; response: status/reason
   std::vector<Header> headers;
@@ -132,6 +149,7 @@ struct H1Msg {
   bool request = false, complete = true;
 };
 
+// parseChunked reassembles a chunked body, returning false if it is cut short.
 bool parseChunked(const std::string& d, std::size_t& pos, std::size_t limit, std::string& body) {
   for (;;) {
     std::size_t eol = d.find("\r\n", pos);
@@ -157,6 +175,8 @@ bool parseChunked(const std::string& d, std::size_t& pos, std::size_t limit, std
   }
 }
 
+// parseH1 splits a stream into messages, using the HTTP framing rules. Responses
+// need the request methods, since a reply to HEAD has no body.
 std::vector<H1Msg> parseH1(const DirData& dd, bool request, const std::vector<std::string>& reqMethods) {
   std::vector<H1Msg> out;
   const std::string& d = dd.data;
@@ -224,6 +244,7 @@ std::vector<H1Msg> parseH1(const DirData& dd, bool request, const std::vector<st
   return out;
 }
 
+// decodeHttp1 pairs responses with requests in order, as HTTP/1.1 requires.
 void decodeHttp1(const DirData& client, const DirData& server, std::uint32_t, AppDecoded& out) {
   std::vector<H1Msg> reqs = parseH1(client, true, {});
   std::vector<std::string> methods;
@@ -270,6 +291,7 @@ void decodeHttp1(const DirData& client, const DirData& server, std::uint32_t, Ap
 
 // ---- HTTP/2 --------------------------------------------------------------------------------------------
 
+// Frame is one HTTP/2 frame.
 struct Frame {
   int dir;
   std::size_t off;
@@ -279,6 +301,7 @@ struct Frame {
   std::string payload;
 };
 
+// H2Stream collects the headers and data of one request/response exchange.
 struct H2Stream {
   std::vector<Header> req, resp;
   std::string data[2];
@@ -286,6 +309,7 @@ struct H2Stream {
   bool respEnded = false, sawReq = false, sawResp = false;
 };
 
+// parseFrames splits one direction into frames.
 void parseFrames(const DirData& dd, int dir, std::size_t start, std::vector<Frame>& out) {
   const std::string& d = dd.data;
   const std::size_t limit = dd.usable();
@@ -306,6 +330,8 @@ void parseFrames(const DirData& dd, int dir, std::size_t start, std::vector<Fram
   }
 }
 
+// decodeHttp2 handles both directions together, in capture order, because HPACK
+// and SETTINGS carry state from one frame to the next.
 void decodeHttp2(const DirData& client, const DirData& server, AppDecoded& out) {
   static const char kPreface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
   out.protocol = "HTTP/2";
@@ -429,6 +455,7 @@ void decodeHttp2(const DirData& client, const DirData& server, AppDecoded& out) 
   }
 }
 
+// looksHttp1Request checks for a request method.
 bool looksHttp1Request(const std::string& d) {
   static const char* pre[] = {"GET ", "POST ", "PUT ", "DELETE ", "HEAD ", "OPTIONS ", "PATCH ", "CONNECT ", "TRACE "};
   for (auto p : pre) if (d.compare(0, std::strlen(p), p) == 0) return true;
@@ -437,6 +464,7 @@ bool looksHttp1Request(const std::string& d) {
 
 }  // namespace
 
+// decodeApplication picks the decoder from the first bytes.
 AppDecoded decodeApplication(const DirData& client, const DirData& server) {
   AppDecoded out;
   static const char kPreface[] = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";

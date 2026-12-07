@@ -1,3 +1,5 @@
+// (C) Float64 2016 MIT license
+
 // End-to-end: real TLS 1.2/1.3 and HTTP/2 sessions (recorded from curl + a Go server, with their key logs)
 // must decrypt, and the HTTP inside must be decoded, including HPACK and gzip.
 #include <cassert>
@@ -10,6 +12,7 @@
 
 using namespace aperture;
 
+// load reads a recorded session into a Store.
 static Store load(const std::string& pcap) {
   Store st;
   PcapReader r;
@@ -24,6 +27,7 @@ static Store load(const std::string& pcap) {
   return st;
 }
 
+// tlsFlow returns the flow carrying TLS.
 static const Flow* tlsFlow(const Store& st) {
   for (auto& f : st.flows()) if (f.tls) return &f;
   return nullptr;
@@ -31,6 +35,7 @@ static const Flow* tlsFlow(const Store& st) {
 
 static bool has(const std::string& hay, const std::string& needle) { return hay.find(needle) != std::string::npos; }
 
+// Case describes one recorded fixture and what should come out of it.
 struct Case {
   const char* name;
   const char* version;

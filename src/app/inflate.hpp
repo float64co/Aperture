@@ -1,3 +1,4 @@
+// (C) Float64 2016 MIT license
 #pragma once
 // DEFLATE (RFC 1951) with gzip (RFC 1952) and zlib (RFC 1950) wrappers, for HTTP bodies.
 #include <string>

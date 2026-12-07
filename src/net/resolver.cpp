@@ -1,3 +1,7 @@
+// (C) Float64 2016 MIT license
+
+// Reverse DNS in the background.
+
 #include "net/resolver.hpp"
 
 #if defined(__unix__) || defined(__APPLE__)
@@ -11,6 +15,7 @@
 namespace aperture {
 namespace {
 
+// reverse does one blocking lookup.
 std::string reverse(const std::string& ip) {
 #ifdef APERTURE_HAVE_GETNAMEINFO
   char host[256];
@@ -43,6 +48,7 @@ Resolver::~Resolver() {
   th_.join();
 }
 
+// Resolver::lookup never blocks: it answers from the cache and queues misses.
 std::string Resolver::lookup(const std::string& ip) {
   std::lock_guard<std::mutex> lk(mu_);
   auto it = cache_.find(ip);
@@ -55,6 +61,8 @@ std::string Resolver::lookup(const std::string& ip) {
   return "";
 }
 
+// Resolver::run works through the queue, without holding the lock during a
+// lookup.
 void Resolver::run() {
   for (;;) {
     std::string ip;
