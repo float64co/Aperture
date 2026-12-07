@@ -105,7 +105,10 @@ QuicInitialTracker::Result QuicInitialTracker::feed(const u8* d, std::size_t n, 
     if (type == 0x06) {  // CRYPTO
       std::uint64_t off, len;
       if (!varint(plain.data(), plain.size(), p, off) || !varint(plain.data(), plain.size(), p, len) || len > plain.size() - p || off > (1u << 20)) break;
-      conn.frags.emplace(static_cast<std::size_t>(off), std::string(reinterpret_cast<const char*>(plain.data()) + p, static_cast<std::size_t>(len)));
+      // A ClientHello is a few kilobytes: stop collecting well past that, and once it has been read.
+      if (!conn.done && conn.bytes + len <= (64u << 10) &&
+          conn.frags.emplace(static_cast<std::size_t>(off), std::string(reinterpret_cast<const char*>(plain.data()) + p, static_cast<std::size_t>(len))).second)
+        conn.bytes += static_cast<std::size_t>(len);
       p += static_cast<std::size_t>(len);
       continue;
     }
@@ -128,6 +131,7 @@ QuicInitialTracker::Result QuicInitialTracker::feed(const u8* d, std::size_t n, 
   hello.sni = tmp.sni;
   hello.notes = tmp.notes;
   conn.done = true;
+  conn.frags.clear();
   return Result::HelloComplete;
 }
 

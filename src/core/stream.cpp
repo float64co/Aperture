@@ -39,12 +39,12 @@ std::vector<Run> stitch(const Store& store, const Flow& f, std::uint64_t& missin
     if (i.ipProto != 6 || !i.hasPorts) continue;
     int d = (i.src == f.a && i.sport == f.pa) ? 0 : 1;
     if ((i.tcpFlags & 0x02) && !haveBase[d]) { haveBase[d] = true; base[d] = i.tcpSeq + 1; }  // SYN uses one number
-    if (i.payloadLen == 0 || i.payloadOff + i.payloadLen > c->raw.data.size()) continue;
+    if (i.payloadLen == 0 || i.payloadOff + i.payloadLen > c->raw.bytes().size()) continue;
     if (!haveBase[d]) { haveBase[d] = true; base[d] = i.tcpSeq; }
     Seg g;
     g.seq = static_cast<std::int32_t>(i.tcpSeq - base[d]);
     g.no = no;
-    g.data = c->raw.data.data() + i.payloadOff;
+    g.data = c->raw.bytes().data() + i.payloadOff;
     g.len = i.payloadLen;
     segs[d].push_back(g);
   }
@@ -118,11 +118,11 @@ Stream followStream(const Store& store, std::uint32_t flowId) {
       const Captured* c = store.find(no);
       if (!c) continue;
       const PacketInfo& i = c->info;
-      if (!i.hasPorts || i.payloadLen == 0 || i.payloadOff + i.payloadLen > c->raw.data.size()) continue;
+      if (!i.hasPorts || i.payloadLen == 0 || i.payloadOff + i.payloadLen > c->raw.bytes().size()) continue;
       StreamChunk ch;
       ch.dir = (i.src == f->a && i.sport == f->pa) ? 0 : 1;
       ch.firstPacket = no;
-      ch.data.assign(reinterpret_cast<const char*>(c->raw.data.data()) + i.payloadOff, i.payloadLen);
+      ch.data.assign(reinterpret_cast<const char*>(c->raw.bytes().data()) + i.payloadOff, i.payloadLen);
       s.bytes[ch.dir] += i.payloadLen;
       s.chunks.push_back(std::move(ch));
     }

@@ -3,6 +3,7 @@
 // Windows backend (Npcap). See npcap_source.hpp.
 #ifdef _WIN32
 #include "capture/npcap_source.hpp"
+#include "parse/linktype.hpp"
 
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
@@ -79,8 +80,8 @@ std::vector<InterfaceInfo> listInterfaces() {
   return out;
 }
 
-// NpcapSource::open starts a promiscuous capture. Only Ethernet is accepted,
-// because the decoder assumes it.
+// NpcapSource::open starts a promiscuous capture. Other link types are
+// converted to Ethernet, which the decoder assumes.
 bool NpcapSource::open(const std::string& iface, std::string& err) {
   if (!api().load(err)) return false;
   std::string dev = iface;
@@ -92,8 +93,9 @@ bool NpcapSource::open(const std::string& iface, std::string& err) {
   char eb[256] = {0};
   pcap_ = api().open_live(dev.c_str(), 65535, 1, 50, eb);
   if (!pcap_) { err = std::string("pcap_open_live: ") + eb; return false; }
-  if (api().datalink && api().datalink(pcap_) != 1) {
-    err = "this interface is not Ethernet; only Ethernet links are supported";
+  link_ = api().datalink ? static_cast<unsigned>(api().datalink(pcap_)) : 1;
+  if (!linkSupported(link_)) {
+    err = "this interface's link type is not supported";
     close();
     return false;
   }
@@ -112,13 +114,15 @@ bool NpcapSource::next(RawPacket& out, int) {
            std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::seconds(h->tv_sec) + std::chrono::microseconds(h->tv_usec));
   out.data.assign(d, d + h->caplen);
   out.wireLen = h->len;
-  return true;
+  out.whole.clear();
+  return toEthernet(link_, out.data, out.wireLen);
 }
 
 // NpcapSource::setKernelFilter installs a program. Npcap has no "detach", so an
 // empty program becomes one that accepts everything.
 bool NpcapSource::setKernelFilter(const std::vector<BpfInsn>& prog, std::string& err) {
   if (!pcap_ || !api().setfilter) { err = "capture is not open"; return false; }
+  if (link_ != 1 && !prog.empty()) { err = "kernel filters need an Ethernet interface"; return false; }
   static BpfInsn empty[1] = {{0x06, 0, 0, 262144}};  // ret #262144: accept all
   BpfProgram bp;
   bp.bf_len = prog.empty() ? 1u : static_cast<unsigned>(prog.size());

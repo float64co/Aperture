@@ -10,6 +10,8 @@
 #include <string>
 #include <thread>
 
+#include "core/capped.hpp"
+
 namespace aperture {
 
 // Resolver looks names up on its own thread, because a lookup can block for
@@ -29,7 +31,7 @@ class Resolver {
   std::mutex mu_;
   std::condition_variable cv_;
   std::deque<std::string> queue_;
-  std::map<std::string, std::string> cache_;  // "" = looked up, no name
+  Capped<std::string, std::string, 10000> cache_;  // "" = looked up, no name
   std::thread th_;
 };
 

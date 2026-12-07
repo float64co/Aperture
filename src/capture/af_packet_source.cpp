@@ -9,6 +9,7 @@
 #include "capture/af_packet_source.hpp"
 
 #include <arpa/inet.h>
+#include <net/if_arp.h>
 #include <linux/if_ether.h>
 #include <linux/if_packet.h>
 #include <linux/filter.h>
@@ -21,12 +22,17 @@
 #include <cerrno>
 #include <cstring>
 
+#include "parse/linktype.hpp"
+
 namespace aperture {
 
 static_assert(sizeof(BpfInsn) == sizeof(sock_filter), "BpfInsn must match sock_filter");
 
 namespace {
 using Clock = std::chrono::system_clock;
+
+// hasEthernet reports whether an interface type delivers Ethernet headers.
+bool hasEthernet(unsigned hatype) { return hatype == ARPHRD_ETHER || hatype == ARPHRD_LOOPBACK; }
 }
 
 // AfPacketSource::open creates the socket, sets up the ring and binds to the
@@ -159,8 +165,11 @@ bool AfPacketSource::nextRing(RawPacket& out, int timeoutMs) {
       continue;
     }
     const auto* base = reinterpret_cast<const std::uint8_t*>(pkt_) + pkt_->tp_mac;
+    const bool framed = hasEthernet(sll->sll_hatype);
     out.data.assign(base, base + pkt_->tp_snaplen);
     out.wireLen = pkt_->tp_len;
+    out.whole.clear();
+    const bool usable = framed || toEthernet(101, out.data, out.wireLen);  // tunnels deliver bare IP
     if ((pkt_->tp_status & TP_STATUS_VLAN_VALID) && out.data.size() >= 12) {
       // The kernel strips VLAN tags into the header; put the tag back so decoding sees what was on the wire.
       unsigned tpid = (pkt_->tp_status & TP_STATUS_VLAN_TPID_VALID) ? pkt_->hv1.tp_vlan_tpid : 0x8100;
@@ -173,6 +182,7 @@ bool AfPacketSource::nextRing(RawPacket& out, int timeoutMs) {
     out.ts = Clock::time_point{} + std::chrono::duration_cast<Clock::duration>(std::chrono::seconds(pkt_->tp_sec) + std::chrono::nanoseconds(pkt_->tp_nsec));
     if (--left_ > 0) pkt_ = reinterpret_cast<tpacket3_hdr*>(reinterpret_cast<char*>(pkt_) + pkt_->tp_next_offset);
     else releaseBlock();
+    if (!usable) { tries = -1; continue; }  // not Ethernet and not IP
     return true;
   }
   return false;
@@ -206,7 +216,8 @@ bool AfPacketSource::nextPlain(RawPacket& out, int timeoutMs) {
   std::size_t cap = static_cast<std::size_t>(n) < buf_.size() ? static_cast<std::size_t>(n) : buf_.size();
   out.data.assign(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(cap));
   out.wireLen = static_cast<std::uint32_t>(n);
-  return true;
+  out.whole.clear();
+  return hasEthernet(from.sll_hatype) || toEthernet(101, out.data, out.wireLen);
 }
 
 // AfPacketSource::setKernelFilter attaches a BPF program, or detaches if empty.
@@ -217,9 +228,17 @@ bool AfPacketSource::setKernelFilter(const std::vector<BpfInsn>& prog, std::stri
     ::setsockopt(fd_, SOL_SOCKET, SO_DETACH_FILTER, &dummy, sizeof dummy);
     return true;
   }
+  // The program assumes Ethernet offsets. Let packets from other kinds of
+  // interface through (jumps are relative, so a prefix does not disturb them).
+  const std::uint32_t hatype = static_cast<std::uint32_t>(SKF_AD_OFF + SKF_AD_HATYPE);
+  std::vector<BpfInsn> full = {{BPF_LD | BPF_W | BPF_ABS, 0, 0, hatype},
+                               {BPF_JMP | BPF_JEQ | BPF_K, 2, 0, ARPHRD_ETHER},
+                               {BPF_JMP | BPF_JEQ | BPF_K, 1, 0, ARPHRD_LOOPBACK},
+                               {BPF_RET | BPF_K, 0, 0, 262144}};
+  full.insert(full.end(), prog.begin(), prog.end());
   sock_fprog fp{};
-  fp.len = static_cast<unsigned short>(prog.size());
-  fp.filter = const_cast<sock_filter*>(reinterpret_cast<const sock_filter*>(prog.data()));
+  fp.len = static_cast<unsigned short>(full.size());
+  fp.filter = reinterpret_cast<sock_filter*>(full.data());
   if (::setsockopt(fd_, SOL_SOCKET, SO_ATTACH_FILTER, &fp, sizeof fp) < 0) {
     err = std::string("SO_ATTACH_FILTER: ") + std::strerror(errno);
     return false;

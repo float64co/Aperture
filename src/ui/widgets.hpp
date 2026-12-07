@@ -23,6 +23,10 @@ std::string fmtDuration(double seconds);                      // 1m 05s
 // Resizes are only noticed while this is being called, so don't block in it (use a timeout).
 int readKey();
 
+// setBackground names the function that repaints the screen underneath readLine
+// and pickList, so they can restore it after a resize. It must not refresh.
+void setBackground(std::function<void()> paint);
+
 // Row 0: " Float64 " (white on black) + " Aperture" (+ optional breadcrumb), blue on white to the right edge.
 void drawTitleBar(const std::string& crumb = "");
 

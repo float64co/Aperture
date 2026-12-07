@@ -8,6 +8,8 @@
 #include "capture/af_packet_source.hpp"
 #elif defined(_WIN32)
 #include "capture/npcap_source.hpp"
+#elif defined(__APPLE__)
+#include "capture/bpf_source.hpp"
 #endif
 
 namespace aperture {
@@ -18,12 +20,14 @@ std::unique_ptr<CaptureSource> makeCaptureSource() {
   return std::make_unique<AfPacketSource>();
 #elif defined(_WIN32)
   return std::make_unique<NpcapSource>();
+#elif defined(__APPLE__)
+  return std::make_unique<BpfSource>();
 #else
-  return nullptr;  // TODO: macOS (BPF devices / libpcap)
+  return nullptr;
 #endif
 }
 
-#if !defined(__linux__) && !defined(_WIN32)
+#if !defined(__linux__) && !defined(_WIN32) && !defined(__APPLE__)
 std::vector<InterfaceInfo> listInterfaces() { return {}; }
 #endif
 

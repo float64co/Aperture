@@ -7,6 +7,8 @@
 
 #include "io/pcap_io.hpp"
 
+#include "parse/linktype.hpp"
+
 #include <cmath>
 #include <cstring>
 
@@ -55,7 +57,9 @@ bool PcapReader::open(const std::string& path, std::string& err) {
   else if (magic == 0x4d3cb2a1) { swap_ = true; nano_ = true; }
   else { err = path + ": not a pcap or pcapng file"; return false; }
   unsigned link = u32(h + 20);
-  if (link != 1) { err = path + ": unsupported link type " + std::to_string(link) + " (only Ethernet is supported)"; return false; }
+  link &= 0xffff;  // the high bits can carry frame check sequence details
+  if (!linkSupported(link)) { err = path + ": unsupported link type " + std::to_string(link); return false; }
+  link_ = link;
   return true;
 }
 
@@ -63,18 +67,21 @@ bool PcapReader::next(RawPacket& out) { return ng_ ? nextNg(out) : nextClassic(o
 
 // PcapReader::nextClassic reads a 16-byte record header and its data.
 bool PcapReader::nextClassic(RawPacket& out) {
-  unsigned char h[16];
-  in_.read(reinterpret_cast<char*>(h), 16);
-  if (in_.gcount() != 16) return false;
-  std::uint32_t sec = u32(h), frac = u32(h + 4), incl = u32(h + 8), orig = u32(h + 12);
-  if (incl > kMaxRecord) { err_ = "corrupt record length"; return false; }
-  out.data.resize(incl);
-  in_.read(reinterpret_cast<char*>(out.data.data()), incl);
-  if (static_cast<std::uint32_t>(in_.gcount()) != incl) { err_ = "truncated record"; return false; }
-  out.ts = toTime(sec, nano_ ? frac : std::uint64_t(frac) * 1000);
-  out.wireLen = orig;
-  out.comment.clear();
-  return true;
+  for (;;) {
+    unsigned char h[16];
+    in_.read(reinterpret_cast<char*>(h), 16);
+    if (in_.gcount() != 16) return false;
+    std::uint32_t sec = u32(h), frac = u32(h + 4), incl = u32(h + 8), orig = u32(h + 12);
+    if (incl > kMaxRecord) { err_ = "corrupt record length"; return false; }
+    out.data.resize(incl);
+    in_.read(reinterpret_cast<char*>(out.data.data()), incl);
+    if (static_cast<std::uint32_t>(in_.gcount()) != incl) { err_ = "truncated record"; return false; }
+    out.ts = toTime(sec, nano_ ? frac : std::uint64_t(frac) * 1000);
+    out.wireLen = orig;
+    out.comment.clear();
+    out.whole.clear();
+    if (toEthernet(link_, out.data, out.wireLen)) return true;  // else skip the record
+  }
 }
 
 // PcapReader::nextNg walks pcapng blocks until it finds one holding a packet,
@@ -122,7 +129,7 @@ bool PcapReader::nextNg(RawPacket& out) {
       ifaces_.push_back(f);
     } else if (type == 6 && body.size() >= 20) {  // Enhanced Packet Block
       unsigned id = u32(body.data());
-      if (id >= ifaces_.size() || ifaces_[id].link != 1) continue;
+      if (id >= ifaces_.size() || !linkSupported(ifaces_[id].link)) continue;
       std::uint64_t ticks = (std::uint64_t(u32(&body[4])) << 32) | u32(&body[8]);
       std::uint32_t cap = u32(&body[12]), orig = u32(&body[16]);
       if (20 + std::size_t(cap) > body.size()) { err_ = "corrupt packet block"; return false; }
@@ -139,6 +146,8 @@ bool PcapReader::nextNg(RawPacket& out) {
         if (code == 1) out.comment.assign(reinterpret_cast<const char*>(&body[o + 4]), l);  // opt_comment
         o += 4 + ((std::size_t(l) + 3) & ~std::size_t(3));
       }
+      out.whole.clear();
+      if (!toEthernet(ifaces_[id].link, out.data, out.wireLen)) continue;
       return true;
     } else if (type == 3 && body.size() >= 4) {  // Simple Packet Block (no timestamp)
       std::uint32_t orig = u32(body.data());
@@ -146,6 +155,8 @@ bool PcapReader::nextNg(RawPacket& out) {
       out.data.assign(body.begin() + 4, body.begin() + 4 + static_cast<std::ptrdiff_t>(cap));
       out.wireLen = orig;
       out.ts = Clock::time_point{};
+      out.whole.clear();
+      if (!ifaces_.empty() && !toEthernet(ifaces_[0].link, out.data, out.wireLen)) continue;
       return true;
     }
   }

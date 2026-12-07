@@ -65,6 +65,19 @@ std::string fmtDuration(double s) {
   return b;
 }
 
+namespace {
+std::function<void()> gBackground;
+
+// repaintBackground redraws what a popup covers, at the current size.
+void repaintBackground() {
+  if (gBackground) gBackground();
+  touchwin(stdscr);
+  wnoutrefresh(stdscr);
+}
+}  // namespace
+
+void setBackground(std::function<void()> paint) { gBackground = std::move(paint); }
+
 // readKey is the only place that reads the keyboard.
 int readKey() {
   const int ch = getch();
@@ -172,12 +185,9 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
   curs_set(1);
   timeout(200);  // not blocking: Windows resizes are found by polling
   bool accepted = false;
-  int lastY = LINES - 1;
   for (;;) {
     std::string err = validate ? validate(buf) : "";
     const int y = LINES - 1;
-    if (lastY != y && lastY < LINES) { move(lastY, 0); clrtoeol(); }
-    lastY = y;
     attron(COLOR_PAIR(kTitle));
     mvhline(y, 0, ' ', COLS);
     mvprintw(y, 0, " %s ", label.c_str());
@@ -201,6 +211,7 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
     refresh();
 
     int ch = readKey();
+    if (ch == KEY_RESIZE) { repaintBackground(); continue; }
     if (ch == 27) break;
     if (ch == '\n' || ch == KEY_ENTER) {
       if (!validate || validate(buf).empty()) { accepted = true; break; }
@@ -277,7 +288,7 @@ int pickList(const std::string& title, std::vector<std::string> items, int initi
     delwin(win);
 
     int ch = readKey();
-    if (ch == KEY_RESIZE) { touchwin(stdscr); wnoutrefresh(stdscr); top = 0; continue; }
+    if (ch == KEY_RESIZE) { repaintBackground(); top = 0; continue; }
     if (ch == ERR) { if (refresh && refresh(items)) {} continue; }
     if (ch == 'q' || ch == 27) break;
     if (ch == '\n' || ch == KEY_ENTER) { result = n ? sel : -1; break; }

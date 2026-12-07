@@ -20,6 +20,7 @@ class NpcapSource final : public CaptureSource {
 
  private:
   void* pcap_ = nullptr;
+  unsigned link_ = 1;
   std::string desc_;
 };
 

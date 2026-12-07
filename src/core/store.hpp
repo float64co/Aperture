@@ -14,6 +14,7 @@
 
 #include "app/quic_initial.hpp"
 #include "capture/capture_source.hpp"
+#include "core/capped.hpp"
 #include "core/findings.hpp"
 #include "core/intel.hpp"
 #include "filter/filter.hpp"
@@ -59,7 +60,8 @@ struct Flow {
   bool tls = false;  // carries TLS records (candidate for decryption)
   std::string sni;   // server name, from the TLS ClientHello or a decrypted QUIC Initial
   int expertCount = 0;
-  std::vector<std::uint64_t> packets;  // capture numbers
+  std::deque<std::uint64_t> packets;   // capture numbers still held by the Store
+  std::string key;                     // the Store's lookup key for this flow
   std::uint64_t totalPackets() const { return dir[0].packets + dir[1].packets; }
   std::uint64_t totalBytes() const { return dir[0].bytes + dir[1].bytes; }
 };
@@ -75,11 +77,38 @@ struct Counter {
   std::uint64_t packets = 0, bytes = 0;
 };
 
+// FlowTable holds the flows that still have packets, by id. Ids only increase
+// and are never reused. Iterating yields the flows themselves, oldest first.
+class FlowTable {
+ public:
+  class const_iterator {
+   public:
+    explicit const_iterator(std::map<std::uint32_t, Flow>::const_iterator it) : it_(it) {}
+    const Flow& operator*() const { return it_->second; }
+    const_iterator& operator++() { ++it_; return *this; }
+    bool operator!=(const const_iterator& o) const { return it_ != o.it_; }
+
+   private:
+    std::map<std::uint32_t, Flow>::const_iterator it_;
+  };
+  const_iterator begin() const { return const_iterator(m_.begin()); }
+  const_iterator end() const { return const_iterator(m_.end()); }
+  std::size_t size() const { return m_.size(); }
+  const Flow* find(std::uint32_t id) const { auto it = m_.find(id); return it == m_.end() ? nullptr : &it->second; }
+  Flow& at(std::uint32_t id) { return m_.at(id); }
+  Flow& add(Flow f) { const std::uint32_t id = f.id; return m_[id] = std::move(f); }
+  void erase(std::uint32_t id) { m_.erase(id); }
+
+ private:
+  std::map<std::uint32_t, Flow> m_;
+};
+
 // Store holds the capture in memory.
 //
 // Memory is bounded: past the limit, the oldest packets are evicted. Capture
 // numbers are never reused, so a number held elsewhere either still means the
-// same packet or is no longer found. Totals and flows outlive eviction.
+// same packet or is no longer found. Statistics totals outlive eviction; a flow
+// is forgotten once none of its packets remain.
 //
 // A Store is not thread-safe; only the UI (or batch) thread touches it.
 class Store {
@@ -109,8 +138,8 @@ class Store {
   void refilter();
 
   // ---- flows ---------------------------------------------------------------
-  const std::vector<Flow>& flows() const { return flows_; }
-  const Flow* flow(std::uint32_t id) const { return id >= 1 && id <= flows_.size() ? &flows_[id - 1] : nullptr; }
+  const FlowTable& flows() const { return flows_; }
+  const Flow* flow(std::uint32_t id) const { return flows_.find(id); }
 
   // ---- stats ---------------------------------------------------------------
   struct Stats {
@@ -153,6 +182,7 @@ class Store {
   FilterTarget target(const Captured& c) const;
 
  private:
+  void evictOldest();
   void trackFlow(Captured& c);
   void trackQuic(Captured& c);
   void trackTcp(Flow& f, int d, Captured& c);
@@ -170,7 +200,8 @@ class Store {
   std::set<std::uint32_t> hidden_;
   std::set<std::uint64_t> marks_;
 
-  std::vector<Flow> flows_;
+  FlowTable flows_;
+  std::uint32_t nextFlowId_ = 1;
   std::unordered_map<std::string, std::uint32_t> flowIndex_;
 
   Stats stats_;
@@ -180,7 +211,8 @@ class Store {
   std::int64_t lastSec_ = 0;
 
   struct Learned { std::string name; std::uint64_t no; };
-  std::unordered_map<std::string, Learned> names_;
+  static constexpr std::size_t kMaxNames = 50000, kMaxCredentials = 10000;
+  Capped<std::string, Learned, kMaxNames> names_;
   std::function<std::string(const std::string&)> reverse_;
   std::vector<Credential> creds_;
   std::set<std::string> credKeys_;

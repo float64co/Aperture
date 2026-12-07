@@ -8,6 +8,7 @@
 
 #include "bpf/bpf.hpp"
 #include "capture/pcap_file_source.hpp"
+#include "capture/privileges.hpp"
 
 namespace aperture {
 
@@ -38,6 +39,9 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
     }
   }
   desc_ = src_->describe();
+  // The capture is open: shed privileges before any packet is read, any thread is
+  // started or any file is created.
+  if (opt.readFile.empty() && !dropPrivileges(err)) { src_->close(); return false; }
   if (!opt.record.path.empty() && !startRecording(opt.record, err)) { src_->close(); return false; }
   running_ = true;
   th_ = std::thread([this] { run(); });
@@ -66,12 +70,18 @@ void Session::run() {
       continue;
     }
     DecodedPacket dp;
-    dp.info = decode(raw.data.data(), raw.data.size(), raw.wireLen);
-    if (filter_ && filter_->root()) {
+    const std::size_t pieces = defrag_.add(raw.data.data(), raw.data.size(),
+                                           std::chrono::duration<double>(raw.ts.time_since_epoch()).count(), raw.whole);
+    if (!pieces) raw.whole.clear();
+    dp.info = decode(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen);
+    if (pieces) dp.info.detail.push_back("IP: datagram reassembled from " + std::to_string(pieces) + " fragments");
+    // A lone fragment lacks the headers a filter looks at, so fragments are always
+    // kept; dropping one would leave a recording with an incomplete datagram.
+    if (filter_ && filter_->root() && !dp.info.fragment && !pieces) {
       FilterTarget t;
       t.info = &dp.info;
-      t.data = raw.data.data();
-      t.len = raw.data.size();
+      t.data = raw.bytes().data();
+      t.len = raw.bytes().size();
       t.wireLen = raw.wireLen;
       t.comment = &raw.comment;
       if (!filter_->matches(t)) { ++rejected_; continue; }

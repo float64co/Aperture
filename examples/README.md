@@ -68,5 +68,6 @@ These terms are compiled to a **kernel BPF program** so unwanted packets never r
 
 `tcp udp icmp icmpv6 arp ip ipv6`, `port`, `host` (IPv4/IPv6 literals), `net`, `mac`, `len`, `ttl`, `flag`.
 
-Aperture prints how much of your filter ran in the kernel (`2 of 3 terms run in the kernel`). Kernel filters
-see frames as they are on the wire, so VLAN-tagged traffic is not matched by IP terms.
+Aperture prints how much of your filter ran in the kernel (`2 of 3 terms run in the kernel`). The kernel
+cannot see inside VLAN tags, IPv6 extension headers or IP fragments, so it passes those frames on and the filter is
+applied again afterwards. Fragments are always kept, so that datagrams can be reassembled.

@@ -63,6 +63,7 @@ struct PacketInfo {
   unsigned tcpWin = 0;
   int icmpType = -1;
   std::size_t payloadOff = 0, payloadLen = 0;  // L4 payload within the frame
+  bool fragment = false;                       // one piece of a fragmented IP datagram
 };
 
 // decode parses one Ethernet frame of len captured bytes.

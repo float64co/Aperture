@@ -738,7 +738,10 @@ struct App {
     if (!f) { setStatus("this packet is not part of a flow"); return; }
     if (f->ipProto != 6 && f->ipProto != 17) { setStatus("stream follow works on TCP and UDP flows"); return; }
 
-    std::vector<StyledLine> body;
+    // Lines are laid out by the builder below, so that a resize rewraps them.
+    std::vector<StyledLine> body;     // unwrapped lines shown first
+    std::vector<StreamChunk> chunks;  // then the conversation itself
+    bool udp = false;
     std::string title = f->ipProto == 6 ? "TCP stream" : "UDP datagrams";
     std::string summary, legend = "yellow = client, cyan = server";
     FlowAnalysis fa;
@@ -782,10 +785,18 @@ struct App {
       body.push_back({"[client] " + s.client, COLOR_PAIR(kWarn) | A_BOLD, 0});
       body.push_back({"[server] " + s.server, COLOR_PAIR(kInfo) | A_BOLD, 0});
       body.push_back({"", 0, 0});
-      for (auto& ch : s.chunks) appendChunkLines(body, ch, s.udp);
+      chunks = std::move(s.chunks);
+      udp = s.udp;
     }
     if (body.empty()) { setStatus("nothing to show for this flow"); return; }
-    runPager(title + ", flow #" + std::to_string(flowId), [&](int) { return body; }, false, legend + "   j/k scroll   Backspace or q: back");
+    auto build = [&](int width) {
+      std::vector<StyledLine> v;
+      for (const StyledLine& l : body)
+        for (const std::string& part : wrapText(l.text, width)) v.push_back({part, l.attr, 0});
+      for (const StreamChunk& ch : chunks) appendChunkLines(v, ch, udp);  // wraps at the current width
+      return v;
+    };
+    runPager(title + ", flow #" + std::to_string(flowId), build, false, legend + "   j/k scroll   Backspace or q: back");
   }
 
   // The next screens list credentials, findings and downloadable objects. Enter on
@@ -1333,6 +1344,7 @@ struct App {
       use_default_colors();
     }
     applyTheme(theme);
+    setBackground([this] { erase(); drawTitleBar(); });  // until there is a capture to show
     if (opt.mouse) mousemask(BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED | BUTTON4_PRESSED | BUTTON5_PRESSED, nullptr);
 
     SessionOptions so;
@@ -1352,6 +1364,7 @@ struct App {
     }
     store.setReverseLookup([this](const std::string& ip) { return resolver.lookup(ip); });
     buildMenus();
+    setBackground([this] { drawPacketsNoRefresh(); });
     if (opt.intel.any()) {
       std::string ierr;
       if (!applyIntel(store, opt.intel, ierr)) setStatus(ierr, 8);
@@ -1373,6 +1386,7 @@ struct App {
       if (ch == ERR) continue;
       if (handleKey(ch)) break;
     }
+    setBackground(nullptr);
     endwin();
     session.stop();
     return 0;

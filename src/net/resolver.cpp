@@ -10,6 +10,11 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #define APERTURE_HAVE_GETNAMEINFO 1
+#elif defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#define APERTURE_HAVE_GETNAMEINFO 1
 #endif
 
 namespace aperture {
@@ -18,6 +23,11 @@ namespace {
 // reverse does one blocking lookup.
 std::string reverse(const std::string& ip) {
 #ifdef APERTURE_HAVE_GETNAMEINFO
+#ifdef _WIN32
+  // Winsock must be started once; it is released when the process exits.
+  static const bool started = [] { WSADATA data; return WSAStartup(MAKEWORD(2, 2), &data) == 0; }();
+  if (!started) return "";
+#endif
   char host[256];
   sockaddr_in a4{};
   sockaddr_in6 a6{};
@@ -34,18 +44,18 @@ std::string reverse(const std::string& ip) {
   return rc == 0 ? host : "";
 #else
   (void)ip;
-  return "";  // TODO(windows): GetNameInfoW
+  return "";
 #endif
 }
 
 }  // namespace
 
-Resolver::Resolver() : th_([this] { run(); }) {}
+Resolver::Resolver() = default;
 
 Resolver::~Resolver() {
   stop_ = true;
   cv_.notify_all();
-  th_.join();
+  if (th_.joinable()) th_.join();
 }
 
 // Resolver::lookup never blocks: it answers from the cache and queues misses.
@@ -56,6 +66,8 @@ std::string Resolver::lookup(const std::string& ip) {
   if (enabled_ && queue_.size() < 1000) {
     cache_[ip] = "";  // placeholder so we only ask once
     queue_.push_back(ip);
+    // Started on first use, which is after the capture has dropped privileges.
+    if (!th_.joinable()) th_ = std::thread([this] { run(); });
     cv_.notify_one();
   }
   return "";

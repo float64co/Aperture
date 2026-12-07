@@ -46,7 +46,7 @@ endif()
 
 # ---- platform-independent core: decoding, filters, BPF, pcap files, packet store ----
 add_library(aperture_core
-  src/parse/decode.cpp src/parse/analyze.cpp src/parse/detectors.cpp src/parse/hexdump.cpp
+  src/parse/decode.cpp src/parse/defrag.cpp src/parse/analyze.cpp src/parse/detectors.cpp src/parse/hexdump.cpp
   src/filter/filter.cpp src/bpf/bpf.cpp
   src/io/pcap_io.cpp src/io/recorder.cpp
   src/core/store.cpp src/core/stream.cpp src/core/tls_decrypt.cpp src/core/findings.cpp src/core/export.cpp src/core/flow_analysis.cpp src/core/intel.cpp src/core/intel_setup.cpp
@@ -55,13 +55,18 @@ add_library(aperture_core
   src/app/inflate.cpp src/app/hpack.cpp src/app/appdecode.cpp src/app/quic_initial.cpp)
 target_include_directories(aperture_core PUBLIC src)
 target_link_libraries(aperture_core PUBLIC Threads::Threads)
+if(WIN32)
+  target_link_libraries(aperture_core PUBLIC ws2_32)  # reverse DNS
+endif()
 
 # ---- live capture backends, one per platform ----
-set(CAPTURE_SRC src/capture/capture_factory.cpp)
+set(CAPTURE_SRC src/capture/capture_factory.cpp src/capture/privileges.cpp)
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   list(APPEND CAPTURE_SRC src/capture/af_packet_source.cpp src/capture/interfaces_linux.cpp)
 elseif(WIN32)
   list(APPEND CAPTURE_SRC src/capture/npcap_source.cpp)  # Npcap, loaded at runtime.
+elseif(APPLE)
+  list(APPEND CAPTURE_SRC src/capture/bpf_source.cpp)
 endif()
 add_library(aperture_capture ${CAPTURE_SRC} src/session/session.cpp)
 target_link_libraries(aperture_capture PUBLIC aperture_core)
@@ -86,6 +91,7 @@ endforeach()
 # ---- install, and an optional way to avoid running as root ----
 install(TARGETS aperture RUNTIME DESTINATION bin)
 install(DIRECTORY examples/ DESTINATION share/aperture/examples)
+install(FILES LICENSE THIRD_PARTY_LICENSES DESTINATION share/aperture)
 if(UNIX)
   # `cmake --build build --target setcap` lets aperture capture without sudo (Linux file capabilities).
   add_custom_target(setcap
@@ -130,6 +136,7 @@ aperture_test(quic_test)
 aperture_test(findings_test)
 aperture_test(export_test)
 aperture_test(fuzz_smoke_test)
+aperture_test(decode_gaps_test)
 
 if(APERTURE_FUZZ)
   add_executable(fuzz_decode fuzz/fuzz_decode.cpp)

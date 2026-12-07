@@ -91,6 +91,8 @@ if not exist dist mkdir dist
 copy /Y "%BUILD%\%CONFIG%\aperture.exe" "dist\aperture.exe" >nul
 if errorlevel 1 goto :fail
 xcopy /E /I /Y /Q examples dist\examples >nul
+copy /Y LICENSE dist\ >nul
+copy /Y THIRD_PARTY_LICENSES dist\ >nul
 
 echo.
 echo [aperture] Built dist\aperture.exe
@@ -101,6 +103,8 @@ if not exist "%DEST%" mkdir "%DEST%"
 copy /Y dist\aperture.exe "%DEST%\aperture.exe" >nul
 if errorlevel 1 goto :fail
 xcopy /E /I /Y /Q dist\examples "%DEST%\examples" >nul
+copy /Y LICENSE "%DEST%\" >nul
+copy /Y THIRD_PARTY_LICENSES "%DEST%\" >nul
 if errorlevel 1 goto :fail
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\winpath.ps1 add "%DEST%" || goto :fail
 echo [aperture] Installed to "%DEST%". Open a new console and run:  aperture
@@ -120,6 +124,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tools\winpath.ps1 remove "%D
 if exist "%DEST%\aperture.exe" del /f /q "%DEST%\aperture.exe"
 if exist "%DEST%\aperture.exe" goto :unfail
 if exist "%DEST%\examples" rmdir /s /q "%DEST%\examples"
+if exist "%DEST%\LICENSE" del /f /q "%DEST%\LICENSE"
+if exist "%DEST%\THIRD_PARTY_LICENSES" del /f /q "%DEST%\THIRD_PARTY_LICENSES"
 if exist "%DEST%" rmdir "%DEST%"
 echo [aperture] Uninstalled.
 exit /b 0

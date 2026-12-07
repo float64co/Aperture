@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+#include "core/capped.hpp"
+
 namespace aperture {
 
 // QuicHello is what the ClientHello revealed.
@@ -29,13 +31,15 @@ class QuicInitialTracker {
   // `udp` is one UDP payload sent by the client. Safe on arbitrary bytes.
   Result feed(const std::uint8_t* udp, std::size_t n, QuicHello& hello);
   void clear() { conns_.clear(); }
+  std::size_t tracked() const { return conns_.size(); }
 
  private:
   struct Conn {
     std::map<std::size_t, std::string> frags;  // CRYPTO data by offset
+    std::size_t bytes = 0;                     // total held in frags
     bool done = false;
   };
-  std::map<std::string, Conn> conns_;  // keyed by the client's original destination connection ID
+  Capped<std::string, Conn, 4096> conns_;  // keyed by the client's original destination connection ID
 };
 
 }  // namespace aperture

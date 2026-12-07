@@ -11,6 +11,9 @@ build/aperture -r examples/sample.pcap      # no root needed: open a capture fil
 ```
 
 Capturing needs root or `CAP_NET_RAW`. To run without `sudo`: `cmake --build build --target setcap`.
+
+Once the capture is open, Aperture gives that access up before it reads a packet. Under `sudo` it switches back to your
+own user, so recordings and exports belong to you and can only be written where you can write.
 On WSL2 you only see traffic on the WSL virtual network (`eth0`), not the Windows host's other adapters.
 
 ![Aperture showing a live capture: colour-coded packet list, the View menu open, and the hex dump and analysis panels for the selected packet](screenshot.png)
@@ -42,7 +45,9 @@ build.bat            REM Release; or: build.bat Debug, build.bat clean
 
 Needs CMake, Visual Studio 2019+ (C++ workload) and Git. The script fetches vcpkg and PDCurses itself, and writes a
 self-contained `dist\aperture.exe` plus `dist\examples`. Live capture needs [Npcap](https://npcap.com) and a console run as
-Administrator; `aperture.exe -r FILE` needs neither. Windows-only gaps: reverse DNS lookups (`d`, second press) are not implemented there yet, and macOS has no capture backend.
+Administrator; `aperture.exe -r FILE` needs neither. Privileges are not dropped on Windows.
+
+On macOS, build with CMake as on Linux and capture with `sudo`. Name an interface with `-i`; there is no "all interfaces".
 
 ## Command line
 
@@ -134,7 +139,8 @@ and each has a plain-English explanation and a packet to jump to. They fall into
 
 ## What it understands
 
-Ethernet (+VLAN), ARP, IPv4/IPv6, TCP, UDP, ICMP/ICMPv6, and in the payload: DNS/mDNS, HTTP, HTTP/2 (cleartext), TLS
+Ethernet (+VLAN/QinQ), Linux cooked (SLL, SLL2), raw IP and loopback captures (converted to Ethernet), IP fragment
+reassembly, IPv6 extension headers, ARP, IPv4/IPv6, TCP, UDP, ICMP/ICMPv6, and in the payload: DNS/mDNS, HTTP, HTTP/2 (cleartext), TLS
 (SNI, ALPN, versions, ciphers, JA3, certificate names), QUIC, SSH, IRC (with IRCv3 tags), DHCP, NTP, SMB, MQTT, FTP, POP3,
 SMTP, IMAP, Telnet and SSDP. The Analysis panel explains each packet in plain language and lists the readable text in it.
 

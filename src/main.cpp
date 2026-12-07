@@ -137,8 +137,8 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
       if (store) { aperture::RawPacket rp = d.raw; aperture::PacketInfo pi = d.info; store->add(std::move(rp), std::move(pi)); }
       aperture::FilterTarget t;
       t.info = &d.info;
-      t.data = d.raw.data.data();
-      t.len = d.raw.data.size();
+      t.data = d.raw.bytes().data();
+      t.len = d.raw.bytes().size();
       t.wireLen = d.raw.wireLen;
       t.no = static_cast<std::uint64_t>(seen);
       t.comment = &d.raw.comment;

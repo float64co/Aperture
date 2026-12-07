@@ -10,6 +10,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "core/capped.hpp"
 #include "core/intel.hpp"
 #include "parse/decode.hpp"
 
@@ -17,6 +18,7 @@ namespace aperture {
 
 struct Captured;
 struct Flow;
+class FlowTable;
 
 // Severity ranks how urgently a finding deserves a look.
 enum class Severity { Info = 0, Low, Medium, High };
@@ -39,7 +41,7 @@ struct Finding {
 // and so on. Each private method below the public interface is one heuristic.
 class FindingsEngine {
  public:
-  void observe(const Captured& c, const std::vector<Flow>& flows);
+  void observe(const Captured& c, const FlowTable& flows);
 
   // Cached facts about an address; classifying text addresses per packet was the hot spot.
   struct IpKind { bool pub = false, priv = false, group = false, lan = false, v4 = false; std::uint32_t addr = 0; };
@@ -56,12 +58,17 @@ class FindingsEngine {
   void setGeo(std::shared_ptr<const GeoDb> g, std::set<std::string> allowedCountries) { geo_ = std::move(g); allowed_ = std::move(allowedCountries); }
 
  private:
+  // Limits: how many subjects each heuristic remembers, how long a history it
+  // keeps for one of them, and how many findings are listed.
+  static constexpr std::size_t kMaxKeys = 4096, kMaxHistory = 4096, kMaxFindings = 5000, kMaxMacs = 16;
+
   // Counts events inside a sliding time window.
   struct Win {
     std::deque<double> t;
     std::size_t add(double now, double window) {
       while (!t.empty() && t.front() < now - window) t.pop_front();
       t.push_back(now);
+      trimFront(t, kMaxHistory);
       return t.size();
     }
   };
@@ -83,7 +90,7 @@ class FindingsEngine {
   void bogon(const Captured& c);
   void ttlMix(const Captured& c);
   void dnsExtra(const Captured& c, double t);
-  void connection(const Captured& c, const Flow* f, const std::vector<Flow>& flows, double t);
+  void connection(const Captured& c, const Flow* f, const FlowTable& flows, double t);
   void fanOut(const Captured& c, double t);
   void beacon(const Captured& c, double t);
   void traffic(const Captured& c, const Flow* f);
@@ -94,37 +101,41 @@ class FindingsEngine {
   void intel(const Captured& c);
   void duplicateIp(const Captured& c);
 
+  template <class V> using ByName = Capped<std::string, V, kMaxKeys>;
+  template <class V> using ByFlow = Capped<std::uint32_t, V, 65536>;
+
   std::vector<Finding> findings_;
+  Finding overflow_;  // absorbs reports once the list is full
   std::map<std::string, std::size_t> index_;
-  std::map<std::string, ScanState> scans_;
-  std::map<std::string, FloodState> floods_;
-  std::map<std::string, std::map<std::string, std::uint64_t>> arpMacs_;  // ip -> mac -> first packet
-  std::map<std::string, DnsParent> dnsParents_;
+  ByName<ScanState> scans_;
+  ByName<FloodState> floods_;
+  ByName<std::map<std::string, std::uint64_t>> arpMacs_;  // ip -> mac -> first packet
+  ByName<DnsParent> dnsParents_;
   std::set<std::string> dhcpServers_;
 
-  std::map<std::string, Win> nxdomain_, arpRate_, authFail_;
-  std::map<std::string, int> nameState_;                    // dns name: bit0 public answer, bit1 private answer
-  std::unordered_map<std::string, std::map<int, int>> ttlClass_;  // tcp source -> initial-TTL class -> packets
-  std::map<std::string, std::deque<std::pair<double, std::string>>> fanout_, arpReq_;
-  std::map<std::string, std::map<std::uint32_t, double>> pendingSyn_;
+  ByName<Win> nxdomain_, arpRate_, authFail_;
+  ByName<int> nameState_;                  // dns name: bit0 public answer, bit1 private answer
+  ByName<std::map<int, int>> ttlClass_;    // tcp source -> initial-TTL class -> packets
+  ByName<std::deque<std::pair<double, std::string>>> fanout_, arpReq_;
+  ByName<std::map<std::uint32_t, double>> pendingSyn_;
   double lastSweep_ = 0;
-  std::map<std::string, int> refused_, resets_, icmpBig_;
-  std::unordered_map<std::uint32_t, std::pair<int, int>> flowRetrans_;  // flow -> (retransmissions, packets)
-  std::map<std::string, std::vector<double>> beacons_;
-  std::map<std::string, std::uint64_t> dnsBytes_;
+  ByName<int> refused_, resets_, icmpBig_;
+  ByFlow<std::pair<int, int>> flowRetrans_;  // flow -> (retransmissions, packets)
+  ByName<std::vector<double>> beacons_;
+  ByName<std::uint64_t> dnsBytes_;
   std::set<std::string> raSenders_;
-  std::map<std::string, std::map<std::string, std::uint64_t>> ndpMacs_;
-  std::map<std::string, std::deque<double>> sshShort_;
-  std::set<std::uint32_t> countedFlows_, longLived_;
-  std::unordered_map<std::uint32_t, double> lastSeen_;
-  std::unordered_map<std::string, std::map<std::string, int>> ipMacs_;  // IPv4 source -> raw source MAC -> packets
+  ByName<std::map<std::string, std::uint64_t>> ndpMacs_;
+  ByName<std::deque<double>> sshShort_;
+  ByFlow<bool> countedFlows_, longLived_;
+  ByFlow<double> lastSeen_;
+  ByName<std::map<std::string, int>> ipMacs_;  // IPv4 source -> raw source MAC -> packets
 
   std::unordered_map<std::string, IpKind> kindCache_;
   std::shared_ptr<const Blocklist> blocklist_;
   std::shared_ptr<const GeoDb> geo_;
   std::set<std::string> allowed_;
-  std::map<std::string, std::string> blCache_;                       // ip -> label ("" = not listed)
-  std::map<std::string, std::pair<bool, GeoDb::Info>> geoCache_;
+  ByName<std::string> blCache_;  // ip -> label ("" = not listed)
+  ByName<std::pair<bool, GeoDb::Info>> geoCache_;
 };
 
 }  // namespace aperture

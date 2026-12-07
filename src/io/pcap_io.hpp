@@ -1,7 +1,7 @@
 // (C) Float64 2016 MIT license
 #pragma once
 // Reads classic pcap (both byte orders, micro/nanosecond) and pcapng; writes classic pcap.
-// Ethernet link type only.
+// Other link types that carry IP are converted to Ethernet while reading.
 #include <cctype>
 #include <fstream>
 #include <string>
@@ -28,6 +28,7 @@ class PcapReader {
   std::ifstream in_;
   bool ng_ = false, swap_ = false, nano_ = false;
   std::vector<Iface> ifaces_;
+  unsigned link_ = 1;  // classic pcap's one link type
   std::string err_;
 };
 

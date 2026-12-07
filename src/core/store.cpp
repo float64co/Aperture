@@ -28,8 +28,8 @@ std::string num(std::uint64_t v) { return std::to_string(v); }
 FilterTarget Store::target(const Captured& c) const {
   FilterTarget t;
   t.info = &c.info;
-  t.data = c.raw.data.data();
-  t.len = c.raw.data.size();
+  t.data = c.raw.bytes().data();
+  t.len = c.raw.bytes().size();
   t.wireLen = c.raw.wireLen;
   t.no = c.no;
   t.flowId = c.flowId;
@@ -78,14 +78,27 @@ void Store::add(RawPacket&& raw, PacketInfo&& info) {
 
   pkts_.push_back(std::move(c));
   findings_.observe(pkts_.back(), flows_);
-  if (pkts_.size() > max_) {
-    pkts_.pop_front();
-    std::uint64_t first = pkts_.front().no;
-    std::size_t drop = 0;
-    while (drop < visible_.size() && visible_[drop] < first) ++drop;
-    visible_.erase(visible_.begin(), visible_.begin() + static_cast<std::ptrdiff_t>(drop));
-  }
+  if (pkts_.size() > max_) evictOldest();
   if (passes(pkts_.back())) visible_.push_back(pkts_.back().no);
+}
+
+// Store::evictOldest forgets the oldest packet and everything that existed only
+// because of it, including its flow if that was the flow's last packet.
+void Store::evictOldest() {
+  const Captured& old = pkts_.front();
+  marks_.erase(old.no);
+  if (old.flowId && flows_.find(old.flowId)) {
+    Flow& f = flows_.at(old.flowId);
+    if (!f.packets.empty() && f.packets.front() == old.no) f.packets.pop_front();
+    if (f.packets.empty()) {
+      flowIndex_.erase(f.key);
+      hidden_.erase(old.flowId);
+      flows_.erase(old.flowId);
+    }
+  }
+  pkts_.pop_front();
+  const std::uint64_t first = pkts_.empty() ? nextNo_ : pkts_.front().no;
+  while (!visible_.empty() && visible_.front() < first) visible_.pop_front();
 }
 
 // Store::trackFlow finds or creates the packet's flow. The key orders the two
@@ -99,7 +112,8 @@ void Store::trackFlow(Captured& c) {
   auto it = flowIndex_.find(key);
   if (it == flowIndex_.end()) {
     Flow f;
-    f.id = static_cast<std::uint32_t>(flows_.size() + 1);
+    f.id = nextFlowId_++;
+    f.key = key;
     f.ipProto = i.ipProto;
     f.v6 = i.v6;
     f.a = i.src; f.b = i.dst;
@@ -107,10 +121,10 @@ void Store::trackFlow(Captured& c) {
     f.pb = i.hasPorts ? i.dport : 0;
     f.first = c.raw.ts;
     f.state = i.ipProto == 6 ? "" : i.ipProto == 17 ? "UDP" : i.ipProto == 1 || i.ipProto == 58 ? "ICMP" : "IP";
-    flows_.push_back(f);
+    flows_.add(f);
     it = flowIndex_.emplace(key, f.id).first;
   }
-  Flow& f = flows_[it->second - 1];
+  Flow& f = flows_.at(it->second);
   c.flowId = f.id;
   int d = (i.src == f.a && (i.hasPorts ? i.sport : 0) == f.pa) ? 0 : 1;
   f.last = c.raw.ts;
@@ -119,16 +133,16 @@ void Store::trackFlow(Captured& c) {
   f.packets.push_back(c.no);
   if (i.proto == "TLS") f.tls = true;
   if (!i.sni.empty() && f.sni.empty()) f.sni = i.sni;
-  if (i.ipProto == 6 && i.hasPorts) trackTcp(f, d, c);
+  if (i.ipProto == 6 && i.hasPorts && !i.fragment) trackTcp(f, d, c);
   f.expertCount += static_cast<int>(c.expert.size());
 }
 
 // QUIC Initial packets are readable by anyone: pull the server name out of the client's ClientHello.
 void Store::trackQuic(Captured& c) {
   PacketInfo& i = c.info;
-  if (i.proto != "QUIC" || i.dport != 443 || !c.flowId || i.payloadLen == 0 || i.payloadOff + i.payloadLen > c.raw.data.size()) return;
+  if (i.proto != "QUIC" || i.dport != 443 || !c.flowId || i.payloadLen == 0 || i.payloadOff + i.payloadLen > c.raw.bytes().size()) return;
   QuicHello hello;
-  auto r = quic_.feed(c.raw.data.data() + i.payloadOff, i.payloadLen, hello);
+  auto r = quic_.feed(c.raw.bytes().data() + i.payloadOff, i.payloadLen, hello);
   using R = QuicInitialTracker::Result;
   if (r == R::Fragment) {
     i.notes.push_back("QUIC Initial decrypted (keys derive from the connection ID): ClientHello continues in the next packet");
@@ -140,7 +154,7 @@ void Store::trackQuic(Captured& c) {
     if (!hello.sni.empty()) {
       i.sni = hello.sni;
       i.summary = "Initial  SNI " + hello.sni;
-      Flow& f = flows_[c.flowId - 1];
+      Flow& f = flows_.at(c.flowId);
       f.sni = hello.sni;
       f.tls = false;
       for (std::uint64_t no : f.packets)  // earlier fragments of the same flow learn the name too
@@ -264,7 +278,7 @@ std::vector<unsigned> Store::packetsPerSecond(int seconds) const {
 // Store::addCredential records a credential once.
 bool Store::addCredential(const Credential& c) {
   std::string key = std::to_string(c.no) + '\x01' + c.kind + '\x01' + c.detail;
-  if (!credKeys_.insert(key).second) return false;
+  if (creds_.size() >= kMaxCredentials || !credKeys_.insert(key).second) return false;
   creds_.push_back(c);
   return true;
 }
@@ -272,10 +286,10 @@ bool Store::addCredential(const Credential& c) {
 // Store::learnedFrom and nameFor translate an address to a hostname, preferring
 // what DNS answers in the capture said over live reverse lookups.
 std::string Store::learnedFrom(const std::string& ip, std::uint64_t* no) const {
-  auto it = names_.find(ip);
-  if (it == names_.end()) return "";
-  if (no) *no = it->second.no;
-  return it->second.name;
+  const Learned* l = names_.get(ip);
+  if (!l) return "";
+  if (no) *no = l->no;
+  return l->name;
 }
 
 std::string Store::nameFor(const std::string& ip) const {
@@ -336,8 +350,8 @@ int Store::findText(const std::string& needle, int from, int dir) const {
     const PacketInfo& i = c->info;
     bool hit = icontains(c->raw.comment, n) || icontains(i.summary, n) || icontains(i.proto, n) || icontains(i.src, n) || icontains(i.dst, n) || icontains(i.sni, n);
     for (auto* v : {&i.notes, &i.strings}) for (auto& s : *v) if (!hit && icontains(s, n)) hit = true;
-    if (!hit && i.payloadLen && i.payloadOff + i.payloadLen <= c->raw.data.size()) {
-      const std::uint8_t* d = c->raw.data.data() + i.payloadOff;
+    if (!hit && i.payloadLen && i.payloadOff + i.payloadLen <= c->raw.bytes().size()) {
+      const std::uint8_t* d = c->raw.bytes().data() + i.payloadOff;
       hit = std::search(d, d + i.payloadLen, n.begin(), n.end(), [](std::uint8_t a, char b) { return std::tolower(a) == static_cast<unsigned char>(b); }) != d + i.payloadLen;
     }
     if (hit) return idx;

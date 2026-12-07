@@ -32,6 +32,7 @@ as_user cmake --build build-install --target aperture --parallel 8
 as_root install -d -m 755 "$PREFIX/bin" "$LIBEXEC" "$PREFIX/share/aperture/examples"
 as_root install -m 755 build-install/aperture "$LIBEXEC/aperture"
 as_root cp -R examples/. "$PREFIX/share/aperture/examples/"
+as_root cp LICENSE THIRD_PARTY_LICENSES "$PREFIX/share/aperture/"
 as_root chmod -R a+rX "$PREFIX/share/aperture"
 
 if [ "$(uname -s)" = Linux ] && command -v setcap >/dev/null 2>&1 || [ -x /usr/sbin/setcap ]; then

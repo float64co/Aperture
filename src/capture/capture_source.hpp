@@ -20,6 +20,11 @@ struct RawPacket {
   std::vector<std::uint8_t> data;  // captured bytes, starting at the Ethernet header
   std::uint32_t wireLen = 0;       // original length on the wire
   std::string comment;             // user annotation (stored in pcapng files)
+  std::vector<std::uint8_t> whole;  // if this fragment completed a datagram: the rebuilt frame
+
+  // bytes is what was decoded, and what PacketInfo's offsets refer to. Files are
+  // always written from data, which is what was really captured.
+  const std::vector<std::uint8_t>& bytes() const { return whole.empty() ? data : whole; }
 };
 
 // InterfaceInfo describes an interface for the picker.

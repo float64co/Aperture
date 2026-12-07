@@ -252,6 +252,17 @@ class Gen {
 
 }  // namespace
 
+// beyondKernel matches frames whose real headers are not at the fixed offsets
+// the program reads: VLAN tags, IP fragments and IPv6 extension headers. The
+// kernel passes them all, and the filter is applied again in userspace.
+KP beyondKernel() {
+  KP vlan = OR(OR(cmpAbs(2, 12, '=', 0x8100), cmpAbs(2, 12, '=', 0x88a8)), cmpAbs(2, 12, '=', 0x9100));
+  KP frag4 = AND(ip4(), NOT(cmpAbs(2, 20, '=', 0, 0x3fff)));
+  KP ext = cmpAbs(1, 20, '=', 0);
+  for (unsigned h : {43u, 44u, 51u, 60u}) ext = OR(ext, cmpAbs(1, 20, '=', h));
+  return OR(OR(vlan, frag4), AND(ip6(), ext));
+}
+
 // compileBpf runs both stages and resolves the jumps.
 bool compileBpf(const Filter& f, BpfProgram& out, std::string& err) {
   out = {};
@@ -262,7 +273,7 @@ bool compileBpf(const Filter& f, BpfProgram& out, std::string& err) {
 
   Gen g;
   int acc = g.label(), rej = g.label();
-  g.gen(*lo.k, acc, rej);
+  g.gen(*OR(beyondKernel(), lo.k), acc, rej);
   g.bind(acc);
   g.emit(RET_K, 262144);
   g.bind(rej);

@@ -118,6 +118,7 @@ Finding& FindingsEngine::report(const std::string& key, Severity sev, const std:
     if (sev > f.severity) f.severity = sev;
     return f;
   }
+  if (findings_.size() >= kMaxFindings) return overflow_ = Finding();
   Finding f;
   f.id = static_cast<std::uint32_t>(findings_.size() + 1);
   f.severity = sev; f.kind = kind; f.title = title; f.detail = detail; f.packetNo = pkt; f.flowId = flow;
@@ -145,11 +146,11 @@ const FindingsEngine::IpKind& FindingsEngine::kind(const std::string& ip) {
 #define RAISE(key, sev, kind, title, detail) report(key, sev, kind, title, detail, c.no, c.flowId)
 
 // FindingsEngine::observe runs every heuristic that applies to this packet.
-void FindingsEngine::observe(const Captured& c, const std::vector<Flow>& flows) {
+void FindingsEngine::observe(const Captured& c, const FlowTable& flows) {
   const PacketInfo& i = c.info;
   const double t = seconds(c);
-  const Flow* f = c.flowId && c.flowId <= flows.size() ? &flows[c.flowId - 1] : nullptr;
-  const bool newFlow = f && f->packets.size() == 1;
+  const Flow* f = flows.find(c.flowId);
+  const bool newFlow = f && f->totalPackets() == 1;
 
   if (i.ipProto == 6 && (i.tcpFlags & 0x12) == 0x02) {  // SYN without ACK
     synScan(c, t);
@@ -165,7 +166,7 @@ void FindingsEngine::observe(const Captured& c, const std::vector<Flow>& flows) 
           "A secret travelled unencrypted and can be read by anyone on the path. Press c to see it; use the encrypted version of the protocol.");
   }
   if (i.proto == "DHCP" && (contains(i.summary, "Offer") || contains(i.summary, "ACK"))) {
-    dhcpServers_.insert(i.src);
+    if (dhcpServers_.size() < 64) dhcpServers_.insert(i.src);
     if (dhcpServers_.size() >= 2) {
       std::string list;
       for (auto& s : dhcpServers_) list += (list.empty() ? "" : ", ") + s;
@@ -210,6 +211,7 @@ void FindingsEngine::synScan(const Captured& c, double t) {
   st.ev.push_back({t, i.dst, i.dport});
   ++st.pairs[i.dst + "#" + std::to_string(i.dport)];
   ++st.hostPorts[i.dst][i.dport];
+  while (st.ev.size() > kMaxHistory) { drop(st.ev.front()); st.ev.pop_front(); }
   if (st.pairs.size() < 15) return;
 
   std::string bestHost;
@@ -236,6 +238,10 @@ void FindingsEngine::synFlood(const Captured& c, double t) {
   }
   fs.ev.emplace_back(t, i.src);
   ++fs.srcs[i.src];
+  while (fs.ev.size() > kMaxHistory) {
+    if (--fs.srcs[fs.ev.front().second] == 0) fs.srcs.erase(fs.ev.front().second);
+    fs.ev.pop_front();
+  }
   if (fs.ev.size() >= 100)
     RAISE("flood|" + target, Severity::High, "SYN flood", "Possible SYN flood against " + target,
           std::to_string(fs.ev.size()) + " connection attempts from " + std::to_string(fs.srcs.size()) + " sources within 5 s. Many sources suggests spoofed addresses.");
@@ -247,6 +253,7 @@ void FindingsEngine::fanOut(const Captured& c, double t) {
   if (i.ipProto < 0 || kind(i.dst).group) return;
   auto& dq = fanout_[i.src];
   dq.emplace_back(t, i.dst);
+  trimFront(dq, kMaxHistory);
   while (!dq.empty() && dq.front().first < t - 60) dq.pop_front();
   if (dq.size() < 100 || dq.size() % 20 != 0) return;
   std::set<std::string> distinct;
@@ -275,6 +282,7 @@ void FindingsEngine::arp(const Captured& c, double t) {
     if (op == 1) {
       auto& dq = arpReq_[mac];
       dq.emplace_back(t, fmt::fmtV4(p + 24));
+      trimFront(dq, kMaxHistory);
       while (!dq.empty() && dq.front().first < t - 10) dq.pop_front();
       std::set<std::string> targets;
       for (auto& e : dq) targets.insert(e.second);
@@ -289,7 +297,7 @@ void FindingsEngine::arp(const Captured& c, double t) {
 
   if (ip == "0.0.0.0") return;  // address probe
   auto& macs = arpMacs_[ip];
-  macs.emplace(mac, c.no);
+  if (macs.size() < kMaxMacs) macs.emplace(mac, c.no);
   if (macs.size() >= 2) {
     std::string list;
     for (auto& m : macs) list += (list.empty() ? "" : " and ") + m.first + " (packet #" + std::to_string(m.second) + ")";
@@ -304,7 +312,7 @@ void FindingsEngine::ndp(const Captured& c) {
   const PacketInfo& i = c.info;
   if (i.ipProto != 58) return;
   if (i.icmpType == 134) {  // router advertisement
-    raSenders_.insert(i.src);
+    if (raSenders_.size() < 64) raSenders_.insert(i.src);
     if (raSenders_.size() >= 2) {
       std::string list;
       for (auto& s : raSenders_) list += (list.empty() ? "" : ", ") + s;
@@ -312,11 +320,11 @@ void FindingsEngine::ndp(const Captured& c) {
             "Anyone on the link can announce themselves as the default IPv6 router and pull traffic through themselves. Check that each sender is a router you expect.");
     }
   }
-  if (i.icmpType == 136 && i.payloadLen >= 16 && i.payloadOff + 16 <= c.raw.data.size()) {  // neighbor advertisement
-    std::string target = fmt::fmtV6(c.raw.data.data() + i.payloadOff);
+  if (i.icmpType == 136 && i.payloadLen >= 16 && i.payloadOff + 16 <= c.raw.bytes().size()) {  // neighbor advertisement
+    std::string target = fmt::fmtV6(c.raw.bytes().data() + i.payloadOff);
     std::string mac = fmt::fmtMac(c.raw.data.data() + 6);
     auto& m = ndpMacs_[target];
-    m.emplace(mac, c.no);
+    if (m.size() < kMaxMacs) m.emplace(mac, c.no);
     if (m.size() >= 2) {
       std::string list;
       for (auto& e : m) list += (list.empty() ? "" : " and ") + e.first;
@@ -332,7 +340,7 @@ void FindingsEngine::duplicateIp(const Captured& c) {
   if (i.ipProto < 0 || i.v6 || c.raw.data.size() < 12 || !kind(i.src).lan) return;  // only addresses that belong on this LAN
   const std::string mac(reinterpret_cast<const char*>(c.raw.data.data() + 6), 6);
   auto& macs = ipMacs_[i.src];
-  ++macs[mac];
+  if (macs.size() < kMaxMacs || macs.count(mac)) ++macs[mac];
   if (macs.size() < 2) return;
   int solid = 0;
   for (auto& m : macs) solid += m.second >= 3;
@@ -565,7 +573,7 @@ void FindingsEngine::wrongPort(const Captured& c) {
 
 // connection watches how TCP connections fare: refused, reset, unanswered, or
 // mostly retransmission. The unanswered check runs once a second.
-void FindingsEngine::connection(const Captured& c, const Flow* f, const std::vector<Flow>& flows, double t) {
+void FindingsEngine::connection(const Captured& c, const Flow* f, const FlowTable& flows, double t) {
   const PacketInfo& i = c.info;
   if (!f || i.ipProto != 6) return;
   const std::string& client = f->a;
@@ -582,7 +590,10 @@ void FindingsEngine::connection(const Captured& c, const Flow* f, const std::vec
       RAISE("resets|" + i.src, Severity::Low, "Many connection resets", i.src + " sent " + std::to_string(n) + " TCP resets",
             "Resets mean connections are being refused or torn down abruptly: a firewall or IPS interfering, a crashing service, or scan traffic.");
   }
-  if (i.src == f->a && (i.tcpFlags & 0x12) == 0x02) pendingSyn_[client].emplace(f->id, t);
+  if (i.src == f->a && (i.tcpFlags & 0x12) == 0x02) {
+    auto& pending = pendingSyn_[client];
+    if (pending.size() < kMaxHistory) pending.emplace(f->id, t);
+  }
 
   auto& fr = flowRetrans_[f->id];
   ++fr.second;
@@ -596,8 +607,8 @@ void FindingsEngine::connection(const Captured& c, const Flow* f, const std::vec
     for (auto& cl : pendingSyn_) {
       int silent = 0;
       for (auto it = cl.second.begin(); it != cl.second.end();) {
-        const Flow& fl = flows[it->first - 1];
-        if (fl.sawSynAck || fl.reset) { it = cl.second.erase(it); continue; }
+        const Flow* fl = flows.find(it->first);
+        if (!fl || fl->sawSynAck || fl->reset || t - it->second > 120) { it = cl.second.erase(it); continue; }
         if (t - it->second >= 3.0) ++silent;
         ++it;
       }
@@ -648,8 +659,8 @@ void FindingsEngine::traffic(const Captured& c, const Flow* f) {
             "That is far more than name lookups need. DNS is a favourite covert channel because it is almost never blocked.");
   }
   if ((i.ipProto == 1 && (i.icmpType == 8 || i.icmpType == 0)) || (i.ipProto == 58 && (i.icmpType == 128 || i.icmpType == 129))) {
-    const bool inRange = i.payloadOff + i.payloadLen <= c.raw.data.size();
-    const bool big = i.payloadLen >= 256 || (i.payloadLen >= 64 && inRange && entropyBytes(c.raw.data.data() + i.payloadOff, i.payloadLen) >= 6.0);
+    const bool inRange = i.payloadOff + i.payloadLen <= c.raw.bytes().size();
+    const bool big = i.payloadLen >= 256 || (i.payloadLen >= 64 && inRange && entropyBytes(c.raw.bytes().data() + i.payloadOff, i.payloadLen) >= 6.0);
     if (big) {
       const std::string key = i.src + "|" + i.dst;
       if (++icmpBig_[key] >= 5)
@@ -679,11 +690,12 @@ void FindingsEngine::bruteForce(const Captured& c, const Flow* f, double t) {
             "Someone is guessing passwords (or a client has a stale one saved). Lock the account, rate-limit the service, or block the source.");
   }
   if (f && i.ipProto == 6 && (f->pa == 22 || f->pb == 22) && (i.tcpFlags & 0x05) && f->sawSynAck && f->totalPackets() <= 60 && f->totalBytes() < 10000 &&
-      countedFlows_.insert(f->id).second) {
+      countedFlows_.emplace(f->id, true).second) {
     const std::string client = f->pb == 22 ? f->a : f->b, server = f->pb == 22 ? f->b : f->a;
     auto& dq = sshShort_[client + "|" + server];
     dq.push_back(t);
     while (!dq.empty() && dq.front() < t - 120) dq.pop_front();
+    trimFront(dq, kMaxHistory);
     if (dq.size() >= 10)
       RAISE("sshbf|" + client + "|" + server, Severity::Medium, "Possible SSH brute force", client + " opened " + std::to_string(dq.size()) + " short SSH sessions to " + server + " in 2 minutes",
             "Many SSH connections that open and close within a few packets, without transferring anything, look like automated password guessing.");
@@ -700,7 +712,7 @@ void FindingsEngine::timing(const Captured& c, const Flow* f, double t) {
           "Long-dormant connections that suddenly carry data are how some backdoors and reverse shells behave. Also normal for idle SSH sessions and persistent app connections.");
   lastSeen_[f->id] = t;
   const double dur = t - secondsOf(f->first);
-  if (i.ipProto == 6 && f->established && dur >= 3600 && longLived_.insert(f->id).second)
+  if (i.ipProto == 6 && f->established && dur >= 3600 && longLived_.emplace(f->id, true).second)
     RAISE("longlived|" + std::to_string(f->id), Severity::Info, "Long-lived connection", "Flow #" + std::to_string(f->id) + " (" + f->a + " <-> " + f->b + ") has been open for " + std::to_string(static_cast<int>(dur / 3600)) + " hours",
           "Hours-long TCP connections are normal for SSH, databases and messaging, and also how interactive backdoors stay connected. Worth knowing what this one is.");
 }

@@ -38,10 +38,10 @@ const FlowAnalysis& FlowAnalyzer::get(const Store& store, std::uint32_t flowId) 
   auto it = cache_.find(flowId);
   if (it != cache_.end()) {
     FlowAnalysis& c = it->second;
-    if (c.packetCount == f->packets.size() || now - c.computed < std::chrono::seconds(1)) return c;
+    if (c.packetCount == f->totalPackets() || now - c.computed < std::chrono::seconds(1)) return c;
   }
   FlowAnalysis fa;
-  fa.packetCount = f->packets.size();
+  fa.packetCount = static_cast<std::size_t>(f->totalPackets());
   fa.computed = now;
   if (f->ipProto == 6) {
     Reassembled ra = reassemble(store, flowId);
@@ -67,6 +67,8 @@ const FlowAnalysis& FlowAnalyzer::get(const Store& store, std::uint32_t flowId) 
 bool FlowAnalyzer::pump(Store& store) {
   bool any = false;
   if (keys_.refresh()) invalidate();
+  for (auto it = cache_.begin(); it != cache_.end();)  // results for flows the Store has forgotten
+    it = store.flow(it->first) ? std::next(it) : cache_.erase(it);
   if (!hasKeyLog()) return false;
   for (const Flow& f : store.flows()) {
     if (!f.tls) continue;

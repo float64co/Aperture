@@ -13,6 +13,7 @@
 #include "capture/capture_source.hpp"
 #include "filter/filter.hpp"
 #include "io/recorder.hpp"
+#include "parse/defrag.hpp"
 #include "parse/decode.hpp"
 
 namespace aperture {
@@ -58,6 +59,7 @@ class Session {
   void run();
 
   std::unique_ptr<CaptureSource> src_;
+  Defragmenter defrag_;  // used only by the capture thread
   std::shared_ptr<Filter> filter_;
   std::thread th_;
   std::atomic<bool> running_{false}, eof_{false};
