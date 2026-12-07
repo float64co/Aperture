@@ -132,6 +132,7 @@ bool analyzeDns(const u8* m, std::size_t n, PacketInfo& p) {
   bool mdns = p.sport == 5353 || p.dport == 5353;
   p.proto = mdns ? "mDNS" : "DNS";
   p.dnsRcode = qr ? static_cast<int>(rcode) : -1;
+  field(p, "dns.id", id);
   if (qr) field(p, "dns.rcode", rcode);
   p.notes.push_back(std::string(mdns ? "mDNS " : "DNS ") + (qr ? "response" : "query") + "  id 0x" + hex(id, 4) +
                     "  opcode " + num(opcode) + (qr ? std::string("  rcode ") + (rcode < 6 ? rc[rcode] : num(rcode).c_str()) : ""));

@@ -27,6 +27,9 @@
 #include <map>
 
 #include "core/store.hpp"
+#include "core/triage.hpp"
+#include "dissect/dissectors.hpp"
+#include "parse/format.hpp"
 #include "core/export.hpp"
 #include "core/flow_analysis.hpp"
 #include "core/intel_setup.hpp"
@@ -286,6 +289,7 @@ struct App {
             {"Load TLS key log...", "K", key('K'), [this] { return analyzer.hasKeyLog(); }},
         }},
         {"View", {
+            {"Summary: what's wrong?", "i", key('i')},
             {"Flows (conversations)", "Tab", key('\t')},
             {"Statistics", "s", key('s')},
             {"Security findings", "F", key('F')},
@@ -315,7 +319,8 @@ struct App {
         {"Filter", {
             {"Edit display filter...", "/", key('/')},
             {"Preset filters...", "P", key('P')},
-            {"Clear filter", "", [this] { applyFilter(""); }},
+            {"Clear filter", "Esc", [this] { applyFilter(""); }},
+            {"Filter on a value...", "v", key('v')},
             sep(),
             {"Find text...", "f", key('f')},
             {"Find next", "n", key('n')},
@@ -901,6 +906,7 @@ struct App {
       l("  space                      pause (packets keep buffering)       mouse: click, wheel, double-click for detail");
       l("  Tab                        flows view (top row / a = back to all packets)   s  statistics   c  cleartext credentials   ?  this help   q  quit");
       h("Finding things");
+      l("  i  summary: what is wrong in this capture     v  filter on a value from the selected packet     Esc or Backspace  clear the filter");
       l("  /  display filter (live syntax check, Up/Down = history)    P  pick a preset filter from examples/filters.txt");
       l("  f  find text in packets     n / N  next / previous match");
       l("  F  security findings (scans, floods, ARP spoofing, DNS tunneling, certificates...)     E  HTTP objects: list and save downloaded files");
@@ -918,7 +924,7 @@ struct App {
       l("  protocols   tcp udp icmp icmpv6 arp ip ipv6 dns mdns http http2 tls quic ssh irc dhcp ntp smb mqtt ftp pop3 smtp imap telnet ssdp");
       l("  addresses   host A  src host A  dst host A (IPs or learned names)    net 10.0.0.0/8    mac aa:bb:..");
       l("  ports       port 443    src port 80    dst port 8000-8100       sport / dport are shorthands");
-      l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    comment [\"text\"]    expert [\"text\"]    contains \"text\"    name example.com");
+      l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    comment [\"text\"]    expert [\"text\"]    contains \"text\"    name example (any domain containing it)");
       l("  fields      http.status >= 400    dns.qname contains \"example\"    tls.sni    (list in examples/README.md)");
       l("  combine     and  or  not  ( )   also && || !          examples:  tcp and port 443     not (arp or mdns)     http and contains \"password\"");
       h("Colours");
@@ -1112,7 +1118,75 @@ struct App {
   void promptFilter() {
     std::string text = store.filterText();
     auto validate = [](const std::string& s) { std::string err; return Filter::compile(s, err) ? std::string() : err; };
-    if (readLine("Filter:", text, filterHist, validate)) applyFilter(text);
+    static const std::vector<std::string> words = [] {
+      std::vector<std::string> w = dissect::fieldNames();
+      for (const char* k : {"and", "or", "not", "contains", "host", "src", "dst", "net", "port", "name", "domain", "flag", "flow", "len", "ttl",
+                            "expert", "marked", "comment", "country", "asn", "tcp", "udp", "icmp", "arp", "ipv6", "dns", "http", "tls", "quic"})
+        w.push_back(k);
+      return w;
+    }();
+    if (readLine("Filter (Tab completes):", text, filterHist, validate, &words)) applyFilter(text);
+  }
+
+  // showSummary answers "what's wrong here?". Enter on a line filters the packet
+  // list down to what is behind it.
+  void showSummary() {
+    analyzer.pump(store);
+    const std::vector<TriageSection> sections = triage(store);
+    std::vector<std::string> filters;
+    for (const TriageSection& s : sections)
+      for (const TriageItem& item : s.items)
+        if (!item.filter.empty()) filters.push_back(item.filter);
+    auto build = [&](int w) {
+      std::vector<StyledLine> v;
+      std::uint64_t tag = 0;
+      for (const TriageSection& s : sections) {
+        v.push_back({s.title, A_BOLD | A_UNDERLINE, 0});
+        for (const TriageItem& item : s.items) {
+          const std::string t = (item.bad ? "  ! " : "    ") + item.text;
+          v.push_back({t.substr(0, static_cast<std::size_t>(std::max(10, w))), item.bad ? static_cast<int>(COLOR_PAIR(kWarn) | A_BOLD) : static_cast<int>(A_NORMAL),
+                       item.filter.empty() ? 0 : ++tag});
+        }
+        v.push_back({"", 0, 0});
+      }
+      return v;
+    };
+    const std::uint64_t chosen = runPager("Summary", build, true, "j/k move   Enter: show those packets   Backspace or q: all packets");
+    if (chosen && chosen <= filters.size() && applyFilter(filters[static_cast<std::size_t>(chosen - 1)])) {
+      follow = false;
+      jumpToIndex(0);
+      setStatus("filtered from the summary (Esc clears, i goes back to it)", 6);
+    }
+  }
+
+  // filterOnValue lists the selected packet's values as ready-made filters.
+  void filterOnValue() {
+    const Captured* c = selected();
+    if (!c) return;
+    const PacketInfo& i = c->info;
+    std::vector<std::string> choices;
+    auto add = [&](const std::string& expr) {
+      std::string err;
+      if (std::find(choices.begin(), choices.end(), expr) == choices.end() && Filter::compile(expr, err)) choices.push_back(expr);
+    };
+    for (const auto& f : i.fields)
+      if (!f.value.empty() && f.value.size() <= 80 && f.value.find('"') == std::string::npos && std::string(f.name) != "dns.id")
+        add(std::string(f.name) + " == \"" + fmt::printable(f.value) + "\"");
+    if (!i.sni.empty() && i.sni.find('"') == std::string::npos) add("name \"" + fmt::printable(i.sni) + "\"");
+    if (i.ipProto >= 0) {
+      add("host " + i.src);
+      add("host " + i.dst);
+      add("not host " + i.src);
+    }
+    if (i.hasPorts) { add("port " + std::to_string(i.dport)); add("port " + std::to_string(i.sport)); }
+    if (c->flowId) add("flow " + std::to_string(c->flowId));
+    std::string proto = i.proto;
+    for (auto& ch : proto) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    add(proto);
+    if (choices.empty()) { setStatus("nothing in this packet to filter on"); return; }
+    const int pick = pickList("Filter on", choices, 0);
+    timeout(100);
+    if (pick >= 0) applyFilter(choices[static_cast<std::size_t>(pick)]);
   }
 
   void promptFind(int dir) {
@@ -1232,6 +1306,11 @@ struct App {
       case KEY_END: case 'G': if (count) { jumpToIndex(count - 1); follow = true; } break;
       case ' ': paused = !paused; setStatus(paused ? "paused: capture continues, new packets wait in a buffer" : "resumed", 2); break;
       case '/': promptFilter(); break;
+      case 'i': showSummary(); timeout(100); break;
+      case 'v': filterOnValue(); break;
+      case 27: case KEY_BACKSPACE: case 127: case 8:
+        if (!store.filterText().empty()) { applyFilter(""); setStatus("filter cleared", 2); }
+        break;
       case 'f': promptFind(1); break;
       case 'n': findNext(1); break;
       case 'N': findNext(-1); break;
@@ -1338,6 +1417,9 @@ struct App {
     cbreak();
     noecho();
     keypad(stdscr, TRUE);
+#ifdef NCURSES_VERSION
+    set_escdelay(100);  // Esc is a command here; don't wait a second to be sure it isn't an arrow key
+#endif
     curs_set(0);
     timeout(100);
     if (has_colors()) {
@@ -1354,7 +1436,8 @@ struct App {
     so.captureFilter = opt.captureFilter;
     so.ringMb = opt.ringMb;
     so.record = opt.record;
-    if (so.iface.empty() && so.readFile.empty()) {
+    so.remote = opt.remote;
+    if (so.iface.empty() && so.readFile.empty() && so.remote.host.empty()) {
       if (!chooseInterface(so.iface)) { endwin(); return 0; }
     }
     std::string err;
@@ -1379,12 +1462,20 @@ struct App {
     if (!opt.displayFilter.empty() && !applyFilter(opt.displayFilter)) { /* message already shown */ }
     if (!session.note().empty()) setStatus(session.note(), 8);
 
+    // A file opens on its summary, once all of it is in.
+    bool summaryDue = opt.openSummary && !opt.readFile.empty() && opt.displayFilter.empty();
     for (;;) {
       pump();
       drawPackets();
+      if (summaryDue && session.eof() && session.buffered() == 0) {
+        summaryDue = false;
+        showSummary();
+        continue;
+      }
       timeout(!paused && session.buffered() > 0 ? 0 : 100);  // backlog: don't sit waiting for a key
       int ch = readKey();
       if (ch == ERR) continue;
+      summaryDue = false;  // already working: don't interrupt
       if (handleKey(ch)) break;
     }
     setBackground(nullptr);

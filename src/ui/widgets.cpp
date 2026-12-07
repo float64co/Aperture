@@ -11,6 +11,7 @@
 #include "ui/curses_compat.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <cstdio>
 #include <cstring>
 
@@ -58,6 +59,7 @@ std::string fmtBytes(std::uint64_t v) {
 
 std::string fmtDuration(double s) {
   char b[32];
+  s = std::max(0.0, std::min(s, 1e9));  // capture timestamps may be nonsense
   if (s < 1) std::snprintf(b, sizeof b, "%.0f ms", s * 1000);
   else if (s < 60) std::snprintf(b, sizeof b, "%.1f s", s);
   else if (s < 3600) std::snprintf(b, sizeof b, "%dm %02ds", static_cast<int>(s) / 60, static_cast<int>(s) % 60);
@@ -177,8 +179,9 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
 // readLine edits one line on the bottom row. It returns false if cancelled, and
 // leaves text unchanged.
 bool readLine(const std::string& label, std::string& text, std::vector<std::string>& history,
-              const std::function<std::string(const std::string&)>& validate) {
+              const std::function<std::string(const std::string&)>& validate, const std::vector<std::string>* words) {
   std::string buf = text;
+  std::string choices;  // shown after an ambiguous Tab, until the next key
   std::size_t pos = buf.size();
   int hist = static_cast<int>(history.size());
   std::string saved;
@@ -207,11 +210,40 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
       mvprintw(y, COLS - 3, "ok");
       attroff(COLOR_PAIR(kGood));
     }
+    if (!choices.empty()) {
+      attron(COLOR_PAIR(kTitle));
+      mvhline(y - 1, 0, ' ', COLS);
+      mvprintw(y - 1, 0, "%.*s", COLS, choices.c_str());
+      attroff(COLOR_PAIR(kTitle));
+    }
     move(y, x0 + static_cast<int>(pos - start));
     refresh();
 
     int ch = readKey();
     if (ch == KEY_RESIZE) { repaintBackground(); continue; }
+    if (!choices.empty() && ch != ERR) { choices.clear(); repaintBackground(); }
+    if (ch == '\t' && words) {
+      std::size_t from = pos;
+      while (from > 0 && !std::strchr(" ()!&|<>=\"", buf[from - 1])) --from;
+      const std::string stem = buf.substr(from, pos - from);
+      std::string common;
+      std::vector<const std::string*> found;
+      for (const std::string& w : *words) {
+        if (stem.empty() || w.compare(0, stem.size(), stem) != 0) continue;
+        if (found.empty()) common = w;
+        std::size_t k = 0;
+        while (k < common.size() && k < w.size() && common[k] == w[k]) ++k;
+        common.resize(k);
+        found.push_back(&w);
+      }
+      if (found.empty()) { flash(); continue; }
+      if (found.size() == 1) common += ' ';
+      else if (common.size() == stem.size())
+        for (const std::string* w : found) choices += " " + *w;
+      buf.replace(from, stem.size(), common);
+      pos = from + common.size();
+      continue;
+    }
     if (ch == 27) break;
     if (ch == '\n' || ch == KEY_ENTER) {
       if (!validate || validate(buf).empty()) { accepted = true; break; }

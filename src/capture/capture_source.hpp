@@ -54,6 +54,7 @@ class CaptureSource {
   virtual std::string describe() const { return ""; }
   virtual void setPromiscuous(bool) {}  // see traffic for other hosts; call before open()
   virtual void updateStats() {}         // bring drops() up to date now
+  virtual void interrupt() {}           // make a blocked next() return; safe from another thread
 };
 
 // Returns nullptr if no live backend exists for this platform.

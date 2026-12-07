@@ -9,7 +9,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <string>
+#include <vector>
 
 #include "dissect/common.hpp"
 #include "dissect/dissectors.hpp"
@@ -117,8 +119,8 @@ const Entry kTable[] = {
 
 // Every field name a dissector can produce. examples/README.md lists them too.
 const char* const kFields[] = {
-    "cdp.device", "cdp.platform", "cdp.port", "cdp.software", "dhcp.hostname", "dhcp.type", "dns.answer", "dns.qname", "dns.qtype",
-    "dns.rcode", "ftp.line", "http.content_type", "http.host", "http.method", "http.referer", "http.server", "http.status",
+    "cdp.device", "cdp.platform", "cdp.port", "cdp.software", "dhcp.hostname", "dhcp.type", "dns.answer", "dns.id", "dns.qname", "dns.qtype",
+    "dns.rcode", "dns.time", "http.time", "tcp.rtt", "ftp.line", "http.content_type", "http.host", "http.method", "http.referer", "http.server", "http.status",
     "http.uri", "http.useragent", "icmp.orig_dport", "icmp.orig_dst", "icmp.orig_src", "icmp.type", "imap.line", "irc.command",
     "kerberos.cname", "kerberos.error", "kerberos.realm", "kerberos.sname", "kerberos.type", "ldap.dn", "ldap.op", "ldap.result",
     "lldp.chassis", "lldp.description", "lldp.port", "lldp.portdesc", "lldp.system", "mqtt.topic", "mqtt.type", "mysql.error",
@@ -150,6 +152,8 @@ void extractStrings(const u8* d, std::size_t n, PacketInfo& p) {
 }
 
 }  // namespace
+
+std::vector<std::string> fieldNames() { return std::vector<std::string>(std::begin(kFields), std::end(kFields)); }
 
 bool knownField(const std::string& name) {
   for (const char* f : kFields)

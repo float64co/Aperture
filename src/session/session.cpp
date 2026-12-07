@@ -19,7 +19,11 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
     filter_ = Filter::compile(opt.captureFilter, err);
     if (!filter_) { err = "capture filter: " + err; return false; }
   }
-  if (!opt.readFile.empty()) {
+  if (!opt.remote.host.empty()) {
+    src_ = makeRemoteSource(opt.remote);
+    if (!src_) { err = "remote capture is not available on this platform"; return false; }
+    if (!src_->open("", err)) return false;
+  } else if (!opt.readFile.empty()) {
     auto f = std::make_unique<PcapFileSource>();
     if (!f->open(opt.readFile, err)) return false;
     src_ = std::move(f);
@@ -41,7 +45,7 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
   desc_ = src_->describe();
   // The capture is open: shed privileges before any packet is read, any thread is
   // started or any file is created.
-  if (opt.readFile.empty() && !dropPrivileges(err)) { src_->close(); return false; }
+  if (opt.readFile.empty() && opt.remote.host.empty() && !dropPrivileges(err)) { src_->close(); return false; }
   if (!opt.record.path.empty() && !startRecording(opt.record, err)) { src_->close(); return false; }
   running_ = true;
   th_ = std::thread([this] { run(); });
@@ -51,6 +55,7 @@ bool Session::start(const SessionOptions& opt, std::string& err) {
 // Session::stop joins the thread before closing what it uses.
 void Session::stop() {
   running_ = false;
+  if (src_) src_->interrupt();
   if (th_.joinable()) th_.join();
   stopRecording();
   if (src_) src_->close();
@@ -76,6 +81,7 @@ void Session::run() {
     dp.info = decode(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen);
     if (pieces) dp.info.detail.push_back("IP: datagram reassembled from " + std::to_string(pieces) + " fragments");
     messages_.add(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen, dp.info);
+    timing_.add(std::chrono::duration<double>(raw.ts.time_since_epoch()).count(), dp.info);
     // A lone fragment lacks the headers a filter looks at, so fragments are always
     // kept; dropping one would leave a recording with an incomplete datagram.
     if (filter_ && filter_->root() && !dp.info.fragment && !pieces) {

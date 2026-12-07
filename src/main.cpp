@@ -16,10 +16,15 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "parse/format.hpp"
 #include "capture/capture_source.hpp"
+#include "core/capped.hpp"
 #include "core/export.hpp"
+#include "core/extract.hpp"
+#include "core/triage.hpp"
+#include "dissect/dissectors.hpp"
 #include "core/flow_analysis.hpp"
 #include "core/intel_setup.hpp"
 #include "core/store.hpp"
@@ -32,9 +37,12 @@ namespace {
 
 // Batch is the set of write-results-and-exit options.
 struct Batch {
-  bool findings = false;
+  bool findings = false, summary = false;
+  std::vector<std::string> columns;  // --fields
+  std::string countColumn;           // --count
   std::string exportPath, objectsDir;
-  bool any() const { return findings || !exportPath.empty() || !objectsDir.empty(); }
+  bool any() const { return findings || summary || !exportPath.empty() || !objectsDir.empty(); }
+  bool extracting() const { return !columns.empty() || !countColumn.empty(); }
 };
 
 // usage prints the option summary.
@@ -56,6 +64,13 @@ void usage(const char* argv0) {
                "  -W COUNT               with -w -C/-G: keep only the newest COUNT files (a ring)\n"
                "      --keylog FILE      TLS key log (SSLKEYLOGFILE format) to decrypt HTTPS; default $SSLKEYLOGFILE\n"
                "      --findings         no UI: print security findings (scans, ARP spoofing, bad certificates, ...) when done\n"
+               "      --summary          no UI: what's wrong here: failures, findings, slow answers, busiest hosts\n"
+               "      --fields A,B       no UI: print these fields of each packet, tab-separated (e.g. ip.src,dns.qname)\n"
+               "      --count FIELD      no UI: how often each value of FIELD appears\n"
+               "      --remote USER@HOST capture on another machine over ssh (-i names its interface)\n"
+               "      --remote-filter EXPR  tcpdump filter used there (default: not port 22)\n"
+               "      --remote-sudo      run tcpdump there with sudo -n\n"
+               "      --no-summary       don't open the summary after loading a file\n"
                "      --export FILE      no UI: write the (filtered) packets to FILE (.csv, .json or .txt) when done\n"
                "      --objects DIR      no UI: save downloaded HTTP files into DIR (decrypts with --keylog)\n"
                "      --blocklist FILE   addresses, domains and JA3 fingerprints to alert on (repeatable; see examples/blocklist.txt)\n"
@@ -81,6 +96,7 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
   so.captureFilter = opt.captureFilter;
   so.ringMb = opt.ringMb;
   so.record = opt.record;
+  so.remote = opt.remote;
   std::string err;
   aperture::Session session;
   if (!session.start(so, err)) { std::fprintf(stderr, "aperture: %s\n", err.c_str()); return 1; }
@@ -106,6 +122,15 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
     aperture::FlowAnalyzer analyzer;
     (void)0;
     if (!opt.keylogFile.empty() && !analyzer.loadKeyLog(opt.keylogFile, berr)) { std::fprintf(stderr, "aperture: %s\n", berr.c_str()); rc = 1; return; }
+    if (batch.summary) {
+      analyzer.pump(*store);
+      for (const aperture::TriageSection& s : aperture::triage(*store)) {
+        std::printf("%s\n", s.title.c_str());
+        for (const aperture::TriageItem& item : s.items)
+          std::printf("  %s %s%s%s\n", item.bad ? "!" : " ", item.text.c_str(), item.filter.empty() ? "" : "\n        filter: ", item.filter.c_str());
+        std::printf("\n");
+      }
+    }
     if (batch.findings) {
       analyzer.pump(*store);  // credentials found inside decrypted TLS become findings too
       std::printf("%zu security finding(s)\n", store->findings().size());
@@ -130,10 +155,20 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
     }
   };
   std::chrono::system_clock::time_point first{};
+  aperture::ValueCounter counter;
+  aperture::Capped<std::string, std::string, 20000> names;  // address -> hostname, from DNS answers, for the name filter
+  auto finish = [&] {
+    if (!batch.countColumn.empty()) {
+      for (const auto& row : counter.sorted()) std::printf("%8llu  %s\n", static_cast<unsigned long long>(row.first), row.second.c_str());
+      if (counter.dropped()) std::fprintf(stderr, "aperture: too many distinct values; %llu not counted\n", static_cast<unsigned long long>(counter.dropped()));
+    }
+    summary();
+    return rc;
+  };
   for (;;) {
-    std::vector<aperture::DecodedPacket> batch;
-    session.drain(batch, 1000);
-    for (auto& d : batch) {
+    std::vector<aperture::DecodedPacket> incoming;
+    session.drain(incoming, 1000);
+    for (auto& d : incoming) {
       ++seen;
       if (seen == 1) first = d.raw.ts;
       if (store) { aperture::RawPacket rp = d.raw; aperture::PacketInfo pi = d.info; store->add(std::move(rp), std::move(pi)); }
@@ -144,7 +179,33 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
       t.wireLen = d.raw.wireLen;
       t.no = static_cast<std::uint64_t>(seen);
       t.comment = &d.raw.comment;
+      for (const auto& a : d.info.dnsAnswers) names[a.ip] = a.name;
+      t.nameOf = [&](const std::string& ip) { const std::string* n = names.get(ip); return n ? *n : std::string(); };
       if (!filter->matches(t)) continue;
+      if (!batch.countColumn.empty()) {
+        ++printed;
+        counter.add(aperture::columnValues(batch.countColumn, d.raw, d.info, static_cast<std::uint64_t>(seen)));
+        if (count > 0 && printed >= count) return finish();
+        continue;
+      }
+      if (!batch.columns.empty()) {
+        std::string line;
+        bool any = false;
+        for (std::size_t c = 0; c < batch.columns.size(); ++c) {
+          const auto values = aperture::columnValues(batch.columns[c], d.raw, d.info, static_cast<std::uint64_t>(seen));
+          // A packet with none of the dissector fields asked for is left out.
+          any = any || (!values.empty() && aperture::dissect::knownField(batch.columns[c]));
+          if (c) line += '\t';
+          for (std::size_t v = 0; v < values.size(); ++v) line += (v ? "," : "") + values[v];
+        }
+        bool wantsFields = false;
+        for (const auto& c : batch.columns) wantsFields = wantsFields || aperture::dissect::knownField(c);
+        if (wantsFields && !any) continue;
+        ++printed;
+        std::puts(line.c_str());
+        if (count > 0 && printed >= count) return finish();
+        continue;
+      }
       if (quiet) { ++printed; continue; }
       const aperture::PacketInfo& i = d.info;
       std::string src = i.src, dst = i.dst;
@@ -152,13 +213,13 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
       ++printed;
       std::printf("%6ld %10.6f %-24s %-24s %-7s %5u %s\n", seen, std::chrono::duration<double>(d.raw.ts - first).count(), src.c_str(), dst.c_str(),
                   i.proto.c_str(), d.raw.wireLen, aperture::fmt::printable(i.summary).c_str());
-      if (count > 0 && printed >= count) { summary(); return rc; }
+      if (count > 0 && printed >= count) return finish();
     }
-    if (batch.empty()) {
-      if (session.eof() && session.buffered() == 0) { summary(); return rc; }
+    if (incoming.empty()) {
+      if (session.eof() && session.buffered() == 0) return finish();
       std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
-    if (seconds > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= seconds) { summary(); return rc; }
+    if (seconds > 0 && std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count() >= seconds) return finish();
   }
 }
 
@@ -197,6 +258,18 @@ int main(int argc, char** argv) {
     else if (is("--geoip")) opt.intel.geoip = arg();
     else if (is("--allow-countries")) opt.intel.allowCountries = arg();
     else if (is("--findings")) batch.findings = true;
+    else if (is("--summary")) batch.summary = true;
+    else if (is("--fields")) { std::string e; if (!aperture::parseColumns(arg(), batch.columns, e)) { std::fprintf(stderr, "aperture: --fields: %s\n", e.c_str()); return 2; } }
+    else if (is("--count")) {
+      std::string e;
+      std::vector<std::string> one;
+      if (!aperture::parseColumns(arg(), one, e) || one.size() != 1) { std::fprintf(stderr, "aperture: --count takes one field: %s\n", e.c_str()); return 2; }
+      batch.countColumn = one[0];
+    }
+    else if (is("--remote")) opt.remote.host = arg();
+    else if (is("--remote-filter")) opt.remote.filter = arg();
+    else if (is("--remote-sudo")) opt.remote.sudo = true;
+    else if (is("--no-summary")) opt.openSummary = false;
     else if (is("--export")) batch.exportPath = arg();
     else if (is("--objects")) batch.objectsDir = arg();
     else if (is("-t", "--text")) text = true;
@@ -208,6 +281,11 @@ int main(int argc, char** argv) {
     else { usage(argv[0]); return 2; }
   }
   if (!opt.readFile.empty() && !opt.iface.empty()) { std::fprintf(stderr, "aperture: use either -i or -r, not both\n"); return 2; }
+  if (!opt.remote.host.empty()) {
+    if (!opt.readFile.empty()) { std::fprintf(stderr, "aperture: use either --remote or -r, not both\n"); return 2; }
+    if (!opt.iface.empty()) opt.remote.iface = opt.iface;  // -i names the interface over there
+    opt.iface.clear();
+  }
   if (opt.maxPackets < 100) opt.maxPackets = 100;
   if ((opt.record.maxBytes || opt.record.maxSeconds > 0) && opt.record.path.empty()) { std::fprintf(stderr, "aperture: -C/-G need -w FILE\n"); return 2; }
   if (opt.record.maxFiles && !opt.record.maxBytes && opt.record.maxSeconds <= 0) { std::fprintf(stderr, "aperture: -W needs -C or -G\n"); return 2; }
@@ -223,6 +301,6 @@ int main(int argc, char** argv) {
     std::string ierr;
     if (!aperture::applyIntel(probe, opt.intel, ierr)) { std::fprintf(stderr, "aperture: %s\n", ierr.c_str()); return 2; }
   }
-  if (text || batch.any()) return runText(opt, opt.displayFilter, count, seconds, batch, !text);
+  if (text || batch.any() || batch.extracting()) return runText(opt, opt.displayFilter, count, seconds, batch, !text);
   return aperture::runApp(opt);
 }

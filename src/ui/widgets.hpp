@@ -37,8 +37,10 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
 
 // One-line editor on the bottom row with history and live validation.
 // `validate` returns "" if the text is acceptable, else an error message shown in red (Enter is refused).
+// With `words`, Tab completes the word before the cursor from that list.
 bool readLine(const std::string& label, std::string& text, std::vector<std::string>& history,
-              const std::function<std::string(const std::string&)>& validate = nullptr);
+              const std::function<std::string(const std::string&)>& validate = nullptr,
+              const std::vector<std::string>* words = nullptr);
 
 // Centered list picker. `refresh` (optional) is called twice a second and may replace the items.
 // Returns the chosen index or -1 if cancelled.

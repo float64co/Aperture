@@ -51,7 +51,7 @@ add_library(aperture_core
   ${DISSECT_SRC}
   src/filter/filter.cpp src/bpf/bpf.cpp
   src/io/pcap_io.cpp src/io/recorder.cpp
-  src/core/store.cpp src/core/stream.cpp src/core/tls_decrypt.cpp src/core/findings.cpp src/core/export.cpp src/core/flow_analysis.cpp src/core/intel.cpp src/core/intel_setup.cpp
+  src/core/store.cpp src/core/stream.cpp src/core/tls_decrypt.cpp src/core/findings.cpp src/core/export.cpp src/core/extract.cpp src/core/triage.cpp src/core/flow_analysis.cpp src/core/intel.cpp src/core/intel_setup.cpp
   src/net/resolver.cpp
   src/crypto/crypto.cpp
   src/app/inflate.cpp src/app/hpack.cpp src/app/appdecode.cpp src/app/quic_initial.cpp)
@@ -70,7 +70,7 @@ elseif(WIN32)
 elseif(APPLE)
   list(APPEND CAPTURE_SRC src/capture/bpf_source.cpp)
 endif()
-add_library(aperture_capture ${CAPTURE_SRC} src/session/session.cpp src/capture/pcap_filter.cpp src/dump/dump.cpp src/dump/headers.cpp)
+add_library(aperture_capture ${CAPTURE_SRC} src/session/session.cpp src/capture/pcap_filter.cpp src/capture/remote_source.cpp src/dump/dump.cpp src/dump/headers.cpp)
 target_link_libraries(aperture_capture PUBLIC aperture_core)
 
 # libpcap is used only to compile tcpdump filter syntax. Windows loads it from Npcap at run time.
@@ -174,6 +174,7 @@ aperture_test(decode_gaps_test)
 aperture_test(pcap_parity_test aperture_capture)
 aperture_test(headers_test aperture_capture)
 aperture_test(dissect_test)
+aperture_test(triage_test aperture_capture)
 
 if(APERTURE_FUZZ)
   add_executable(fuzz_decode fuzz/fuzz_decode.cpp)

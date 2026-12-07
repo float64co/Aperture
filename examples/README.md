@@ -50,7 +50,7 @@ Keywords are case-insensitive. Combine terms with `and`, `or`, `not` (also `&&`,
 | `ttl < 10` | IP TTL / hop limit |
 | `flag syn`, `flag syn,ack` | TCP flags that must all be set (`syn ack fin rst psh urg`) |
 | `contains "text"` | text anywhere in the payload, summary or analysis notes |
-| `name example.com` | TLS SNI or a learned hostname (matches subdomains too) |
+| `name example` (`domain`) | any TLS server name, DNS question, HTTP host or learned hostname containing the text |
 | `flow 3` | packets of flow number 3 (see the flows view, **Tab**) |
 | `expert`, `expert "retransmission"` | packets where Aperture spotted a TCP problem (optionally containing the text) |
 | `country US`, `asn 15169` | location of either endpoint (needs `--geoip FILE`; see `geoip.csv`) |
@@ -69,6 +69,9 @@ http.status >= 400              dns.qname contains "evil"        tls.sni == exam
 sip.method == invite            pgsql.query contains password    ldap.result == 49
 snmp.community                  not tls.sni and tls
 ```
+
+`dns.time`, `tcp.rtt` and `http.time` are response times in milliseconds, on the reply. `name text` (or `domain text`) is a
+shortcut that searches TLS server names, DNS questions, HTTP hosts and learned hostnames at once.
 
 A name alone asks whether the field is there. `=` and `!=` ignore case and compare numbers as numbers; `<` `>` `<=` `>=`
 need numbers; `contains` searches the value. When a packet has a field more than once (several DNS answers), any one may

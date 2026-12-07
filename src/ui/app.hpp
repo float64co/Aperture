@@ -5,6 +5,7 @@
 
 #include <string>
 
+#include "capture/remote_source.hpp"
 #include "core/intel.hpp"
 #include "io/recorder.hpp"
 
@@ -21,6 +22,8 @@ struct AppOptions {
   RecorderOptions record;     // -w/-C/-G/-W: write the capture to disk while running
   IntelOptions intel;         // --blocklist / --geoip / --allow-countries
   std::string keylogFile;     // --keylog (default: $SSLKEYLOGFILE)
+  RemoteOptions remote;       // --remote and friends
+  bool openSummary = true;    // show the summary once a file has loaded (--no-summary)
   bool mouse = true;
   int theme = 0;
 };

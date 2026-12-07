@@ -20,6 +20,8 @@
 #include "core/export.hpp"
 #include "core/flow_analysis.hpp"
 #include "core/store.hpp"
+#include "core/triage.hpp"
+#include "dissect/timing.hpp"
 #include "dissect/messages.hpp"
 #include "io/pcap_io.hpp"
 #include "parse/decode.hpp"
@@ -41,6 +43,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   Store store(2000);
   Defragmenter defrag;
   dissect::MessageAssembler messages;
+  dissect::Timing timing;
   RawPacket raw;
   for (int n = 0; n < 4000 && reader.next(raw); ++n) {
     const std::size_t pieces = defrag.add(raw.data.data(), raw.data.size(),
@@ -48,6 +51,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
     if (!pieces) raw.whole.clear();
     PacketInfo info = decode(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen);
     messages.add(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen, info);
+    timing.add(std::chrono::duration<double>(raw.ts.time_since_epoch()).count(), info);
     store.add(std::move(raw), std::move(info));
     raw = RawPacket();
   }
@@ -56,6 +60,7 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
   analyzer.pump(store);
   analyzer.allObjects(store);
   store.setFilter("tcp or dns or contains \"password\" or http.status >= 400 or dns.qname contains \"x\"", err);
+  triage(store);
   const std::string out = base + ".json";
   exportPackets(store, out, false, err);
   return 0;

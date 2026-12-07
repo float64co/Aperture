@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "parse/decode.hpp"
 
@@ -47,6 +48,7 @@ bool analyzeCdp(const std::uint8_t* d, std::size_t n, PacketInfo& p);
 // knownField reports whether any dissector produces a field of this name, so
 // that a misspelt filter is an error rather than matching nothing.
 bool knownField(const std::string& name);
+std::vector<std::string> fieldNames();
 
 // HTTP returns where the body starts rather than whether it matched.
 bool looksHttp(const std::uint8_t* d, std::size_t n);

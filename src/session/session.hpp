@@ -11,7 +11,9 @@
 #include <vector>
 
 #include "capture/capture_source.hpp"
+#include "capture/remote_source.hpp"
 #include "dissect/messages.hpp"
+#include "dissect/timing.hpp"
 #include "filter/filter.hpp"
 #include "io/recorder.hpp"
 #include "parse/defrag.hpp"
@@ -26,6 +28,7 @@ struct SessionOptions {
   std::string captureFilter;  // filter expression applied before packets are kept
   unsigned ringMb = 64;       // kernel capture buffer; bigger absorbs bursts
   RecorderOptions record;     // write accepted packets to disk (path empty = off)
+  RemoteOptions remote;       // capture on another machine (host empty = off)
 };
 
 // DecodedPacket is what the capture thread hands to the consumer.
@@ -62,6 +65,7 @@ class Session {
   std::unique_ptr<CaptureSource> src_;
   Defragmenter defrag_;  // used only by the capture thread
   dissect::MessageAssembler messages_;  // likewise
+  dissect::Timing timing_;              // likewise
   std::shared_ptr<Filter> filter_;
   std::thread th_;
   std::atomic<bool> running_{false}, eof_{false};

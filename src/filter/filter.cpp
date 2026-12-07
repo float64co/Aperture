@@ -353,8 +353,8 @@ class Parser {
       if (!wantWord(s, "a flow number") || !number(s, n->lo, 0xffffffffu)) { if (err_.empty()) err_ = "col " + std::to_string(t_[i_ - 1].col) + ": bad flow number"; return nullptr; }
       return n;
     }
-    if (k == "contains" || k == "text" || k == "name") {
-      auto n = mk(k == "name" ? FNode::Name : FNode::Contains);
+    if (k == "contains" || k == "text" || k == "name" || k == "domain") {
+      auto n = mk(k == "name" || k == "domain" ? FNode::Name : FNode::Contains);
       std::string s;
       if (!wantWord(s, "text to look for")) return nullptr;
       n->text = lower(s);
@@ -498,6 +498,8 @@ bool eval(const FNode& n, const FilterTarget& t) {
     }
     case FNode::Name: {
       if (icontains(i.sni, n.text)) return true;
+      for (const auto& f : i.fields)
+        if ((!std::strcmp(f.name, "dns.qname") || !std::strcmp(f.name, "http.host")) && icontains(f.value, n.text)) return true;
       if (t.nameOf && i.ipProto >= 0) return icontains(t.nameOf(i.src), n.text) || icontains(t.nameOf(i.dst), n.text);
       return false;
     }

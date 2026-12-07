@@ -636,7 +636,7 @@ void FindingsEngine::beacon(const Captured& c, double t) {
   for (double x : iv) var += (x - mean) * (x - mean);
   double sd = std::sqrt(var / static_cast<double>(iv.size()));
   if (mean >= 5 && mean <= 3600 && sd <= 0.1 * mean)
-    RAISE("beacon|" + key, Severity::Medium, "Possible beaconing", i.src + " connects to " + i.dst + ":" + std::to_string(i.dport) + " every ~" + std::to_string(static_cast<int>(mean + 0.5)) + " s",
+    RAISE("beacon|" + key, Severity::Medium, "Possible beaconing", i.src + " connects to " + i.dst + ":" + std::to_string(i.dport) + " every ~" + std::to_string(static_cast<long long>(mean + 0.5)) + " s",
           std::to_string(v.size()) + " connections at almost exactly regular intervals. Malware checks in with its controller like this; so do legitimate updaters, monitors and keep-alive clients, so check what the destination is.");
 }
 
@@ -708,12 +708,12 @@ void FindingsEngine::timing(const Captured& c, const Flow* f, double t) {
   if (!f || (i.ipProto != 6 && i.ipProto != 17)) return;
   auto it = lastSeen_.find(f->id);
   if (it != lastSeen_.end() && t - it->second >= 600 && f->totalPackets() >= 4)
-    RAISE("idle|" + std::to_string(f->id), Severity::Info, "Flow resumed after idle", "Flow #" + std::to_string(f->id) + " (" + f->a + " <-> " + f->b + ") woke up after " + std::to_string(static_cast<int>((t - it->second) / 60)) + " minutes of silence",
+    RAISE("idle|" + std::to_string(f->id), Severity::Info, "Flow resumed after idle", "Flow #" + std::to_string(f->id) + " (" + f->a + " <-> " + f->b + ") woke up after " + std::to_string(static_cast<long long>((t - it->second) / 60)) + " minutes of silence",
           "Long-dormant connections that suddenly carry data are how some backdoors and reverse shells behave. Also normal for idle SSH sessions and persistent app connections.");
   lastSeen_[f->id] = t;
   const double dur = t - secondsOf(f->first);
   if (i.ipProto == 6 && f->established && dur >= 3600 && longLived_.emplace(f->id, true).second)
-    RAISE("longlived|" + std::to_string(f->id), Severity::Info, "Long-lived connection", "Flow #" + std::to_string(f->id) + " (" + f->a + " <-> " + f->b + ") has been open for " + std::to_string(static_cast<int>(dur / 3600)) + " hours",
+    RAISE("longlived|" + std::to_string(f->id), Severity::Info, "Long-lived connection", "Flow #" + std::to_string(f->id) + " (" + f->a + " <-> " + f->b + ") has been open for " + std::to_string(static_cast<long long>(dur / 3600)) + " hours",
           "Hours-long TCP connections are normal for SSH, databases and messaging, and also how interactive backdoors stay connected. Worth knowing what this one is.");
 }
 

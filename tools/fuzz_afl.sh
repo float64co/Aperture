@@ -41,7 +41,8 @@ while at + 16 <= len(data):
     at, n = at + 16 + size, n + 1
 PY
 
-export AFL_NO_UI=1 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 AFL_AUTORESUME=1
+# Trimming is off: crashes that happen while AFL shrinks an input are discarded.
+export AFL_NO_UI=1 AFL_SKIP_CPUFREQ=1 AFL_I_DONT_CARE_ABOUT_MISSING_CRASHES=1 AFL_AUTORESUME=1 AFL_DISABLE_TRIM=1
 export ASAN_OPTIONS=abort_on_error=1:symbolize=0:detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1:abort_on_error=1
 bin=$work/build/aperture
 rm -rf "$work"/out-*

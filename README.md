@@ -68,12 +68,52 @@ three systems and attaches them to a draft release. The `.deb` does not grant ca
 | `--keylog FILE` | TLS key log (`SSLKEYLOGFILE` format) used to decrypt HTTPS; defaults to `$SSLKEYLOGFILE` |
 | `-t`, `-N COUNT`, `-s SECONDS` | no UI: print one line per packet; stop after COUNT packets / SECONDS |
 | `--findings` | no UI: print the security findings when done |
+| `--summary`, `--fields A,B`, `--count FIELD` | no UI: the summary, chosen fields per packet, or value counts |
+| `--remote USER@HOST`, `--remote-filter`, `--remote-sudo`, `--no-summary` | see above |
 | `--blocklist FILE` | addresses, networks, domains and `ja3:` fingerprints to alert on (repeatable) |
 | `--geoip FILE`, `--allow-countries US,GB` | location lookups from a CSV you supply; flag public addresses in any other country |
 | `--export FILE` | no UI: write the (filtered) packets to FILE as `.csv`, `.json` or text |
 | `--objects DIR` | no UI: save the HTTP files that were downloaded into DIR (decrypts when `--keylog` is given) |
 | `--theme 0\|1\|2` | default / colorblind-safe / monochrome |
 | `--no-mouse` | let the terminal handle mouse selection |
+
+## What's wrong in this capture?
+
+Opening a file shows a summary: security findings, failed DNS lookups, connections nobody answered or that were reset,
+HTTP errors, TLS alerts, response times, the busiest hosts and the domains contacted. `Enter` on a line shows the packets
+behind it. Press `i` to open it again, or at any time during a live capture.
+
+```
+aperture -r capture.pcap                     # opens on the summary (--no-summary to skip)
+aperture -r capture.pcap --summary           # the same, printed
+```
+
+Replies carry how long they took, which you can filter on: `dns.time > 200`, `tcp.rtt > 100`, `http.time > 1000`
+(milliseconds). Timing needs both the request and the reply in the capture.
+
+## Pulling out values
+
+```
+aperture -r capture.pcap --fields ip.src,dns.qname,dns.time     # one tab-separated line per packet
+aperture -r capture.pcap --count http.status                    # how often each value appears
+aperture -r capture.pcap -f 'name example' --count tls.sni
+```
+
+Any filter field works (`examples/README.md`), plus `frame.number`, `frame.time`, `frame.len`, `ip.src`, `ip.dst`,
+`port.src`, `port.dst`, `proto` and `info`. A packet with none of the protocol fields asked for is left out. The output
+includes whatever the traffic contained, so treat it with the same care as the capture.
+
+## Capturing on another machine
+
+```
+aperture --remote user@server -i eth0 --remote-sudo
+aperture --remote user@server --remote-filter 'port 443' -w from-server.pcap
+```
+
+`tcpdump` runs on the other machine over `ssh` and everything else happens here. It needs key-based login (there is no
+password prompt) and tcpdump permission there: root, capabilities, or password-less `sudo` with `--remote-sudo`. The
+default `--remote-filter` is `not port 22`, so your own session isn't captured; keep that exclusion if you change it and
+ssh uses the same interface. Not available on Windows.
 
 ## tcpdump mode
 
@@ -107,7 +147,10 @@ Press `?` inside Aperture for the full list. The essentials:
 |---|---|
 | `F10` or click the bar | menu bar: File, Capture, View, Packet, Filter, Help (every action also has a key); clicking the filter bar edits the filter |
 | `j` `k` `PgUp` `PgDn` `g` `G` | move (`G` also follows new packets); mouse click/wheel/double-click work too |
-| `/` | display filter, checked as you type; `Up`/`Down` = history |
+| `/` | display filter, checked as you type; `Tab` completes field names, `Up`/`Down` = history |
+| `Esc` `Backspace` | clear the filter |
+| `i` | summary: what is wrong in this capture |
+| `v` | filter on a value from the selected packet |
 | `P` | pick a preset filter (see `examples/filters.txt`) |
 | `f` `n` `N` | find text in packets / next / previous |
 | `Enter` | full-screen detail: layers, analysis, readable text, hex |
