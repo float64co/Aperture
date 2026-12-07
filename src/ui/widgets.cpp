@@ -310,7 +310,7 @@ int pickList(const std::string& title, std::vector<std::string> items, int initi
     if (sel < top) top = sel;
     if (sel >= top + rows) top = sel - rows + 1;
     WINDOW* win = newwin(h, w, y, x);
-    wbkgd(win, COLOR_PAIR(kTitle));
+    wbkgd(win, COLOR_PAIR(kMenu));
     box(win, 0, 0);
     wattron(win, A_BOLD);
     mvwprintw(win, 0, 2, " %.*s ", w - 6, title.c_str());

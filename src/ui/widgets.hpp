@@ -44,7 +44,7 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
               const std::vector<std::string>* words = nullptr);
 
 // Centered list picker. `refresh` (optional) is called twice a second and may replace the items.
-// Returns the chosen index or -1 if cancelled.
+// Returns the chosen index or -1 if cancelled. Drawn white on black, like the menus.
 int pickList(const std::string& title, std::vector<std::string> items, int initial,
              const std::function<bool(std::vector<std::string>&)>& refresh = nullptr);
 
