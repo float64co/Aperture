@@ -30,6 +30,11 @@ struct PacketInfo {
   std::vector<std::string> notes;    // plain-language interpretation
   std::vector<std::string> strings;  // legible text pulled from the payload
 
+  // Named values from the application protocol, for filters such as
+  // "http.status >= 400". A name may occur more than once.
+  struct Field { const char* name; std::string value; };
+  std::vector<Field> fields;
+
   struct DnsAnswer { std::string name, ip; };
   std::vector<DnsAnswer> dnsAnswers;  // A/AAAA answers, used to learn hostnames
 
@@ -72,7 +77,8 @@ struct PacketInfo {
 // whose summary says what was wrong.
 // Pure function over bytes; no OS headers, safe on every platform.
 // wireLen (optional) is the original frame size if it was truncated.
-PacketInfo decode(const std::uint8_t* data, std::size_t len, std::size_t wireLen = 0);
+// With analyse false it stops after the transport header, which is much cheaper.
+PacketInfo decode(const std::uint8_t* data, std::size_t len, std::size_t wireLen = 0, bool analyse = true);
 
 // hexdump formats data as classic 16-bytes-per-row lines: offset, hex bytes and
 // the printable ASCII.

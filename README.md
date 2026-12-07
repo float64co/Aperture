@@ -49,6 +49,11 @@ Administrator; `aperture.exe -r FILE` needs neither. Privileges are not dropped 
 
 On macOS, build with CMake as on Linux and capture with `sudo`. Name an interface with `-i`; there is no "all interfaces".
 
+Building the filter syntax of `aperture dump` needs libpcap's headers (`libpcap-dev`) on Linux.
+
+Packages: `cd build && cpack` makes a `.tar.gz` and `.deb` (a `.zip` on Windows). Pushing a `v*` tag builds them for all
+three systems and attaches them to a draft release. The `.deb` does not grant capture rights; use `sudo`.
+
 ## Command line
 
 | Option | |
@@ -69,6 +74,30 @@ On macOS, build with CMake as on Linux and capture with `sudo`. Name an interfac
 | `--objects DIR` | no UI: save the HTTP files that were downloaded into DIR (decrypts when `--keylog` is given) |
 | `--theme 0\|1\|2` | default / colorblind-safe / monochrome |
 | `--no-mouse` | let the terminal handle mouse selection |
+
+## tcpdump mode
+
+`aperture dump` takes tcpdump's options and filter syntax. A link to the binary named `tcpdump` behaves the same way.
+
+```
+sudo aperture dump -i eth0 -nn 'tcp port 443'
+aperture dump -r capture.pcap -X 'udp port 53'
+sudo aperture dump -i eth0 -w out.pcap -C 100 -W 5
+```
+
+Supported: `-i -r -w -c -s -B -C -G -W -F -D -A -x -X -e -q -v -S -t -tt -ttt -n -p -l -U --print`. Filters are compiled by
+libpcap itself (Npcap on Windows), so they select the same packets tcpdump does.
+
+How it differs from tcpdump:
+
+* Output lines are close to tcpdump's but not identical, above all for DNS and other application protocols, which are only
+  named with `-v`. Scripts that parse tcpdump's text may need changes.
+* Addresses and ports are never resolved to names.
+* Rotated files are named by Aperture's scheme, and `-G` takes no time format in the file name.
+* Other tcpdump options are rejected.
+* In a loopback flood (`tools/bench_capture.sh`) it kept up with tcpdump when writing with `-w`, and kept more packets when
+  printing. Plain lines come from a small header parser (`src/dump/headers.cpp`); `-v` uses the full decoder and is much
+  slower, so use `-w` on a busy link.
 
 ## Keys
 
@@ -142,7 +171,9 @@ and each has a plain-English explanation and a packet to jump to. They fall into
 Ethernet (+VLAN/QinQ), Linux cooked (SLL, SLL2), raw IP and loopback captures (converted to Ethernet), IP fragment
 reassembly, IPv6 extension headers, ARP, IPv4/IPv6, TCP, UDP, ICMP/ICMPv6, and in the payload: DNS/mDNS, HTTP, HTTP/2 (cleartext), TLS
 (SNI, ALPN, versions, ciphers, JA3, certificate names), QUIC, SSH, IRC (with IRCv3 tags), DHCP, NTP, SMB, MQTT, FTP, POP3,
-SMTP, IMAP, Telnet and SSDP. The Analysis panel explains each packet in plain language and lists the readable text in it.
+SMTP, IMAP, Telnet, SSDP, SNMP, LDAP, Kerberos, SIP, STUN, RDP, PostgreSQL, MySQL, Redis, LLDP and CDP. Many of them
+produce fields you can filter on, such as `http.status >= 400` (`examples/README.md`). A message split across TCP segments
+is joined and shown on the packet that completes it, if the segments arrive in order and it is under 64 KiB. The Analysis panel explains each packet in plain language and lists the readable text in it.
 
 Also: QUIC (the Initial packet is decrypted, so the server name shows even for HTTP/3), and every HTTP/1.1 and HTTP/2 object
 across flows (`E`).
@@ -155,12 +186,14 @@ windows, resets, unanswered SYNs and keep-alives.
 | Path | |
 |---|---|
 | `src/parse` | packet decoding and protocol analysis (pure C++, no OS headers) |
+| `src/dissect` | one file per protocol, the table that picks one, and TCP message reassembly |
 | `src/filter`, `src/bpf` | the filter language, and its compiler to classic BPF |
 | `src/core` | packet store: flows, TCP expert analysis, stats, names, credentials, security findings, stream reassembly, TLS decryption, export |
 | `src/app` | application decoders: HTTP/1.x, HTTP/2 + HPACK, gzip/deflate, QUIC Initial |
 | `src/crypto` | SHA-2, HMAC/HKDF, AES-GCM, ChaCha20-Poly1305 (no dependencies; for decrypting captures, not protecting secrets) |
 | `src/io` | pcap / pcapng reader and writers, rotating recorder |
 | `src/capture` | `CaptureSource` interface, Linux `AF_PACKET` (TPACKET_V3 ring), Windows Npcap |
+| `src/dump` | the tcpdump-compatible mode |
 | `src/session` | worker thread: capture, filter, decode, hand-off to the UI |
 | `src/ui`, `src/main.cpp` | ncurses UI and command line |
 | `tests`, `tools`, `fuzz` | unit tests, real TLS/HTTP2 fixtures (`tests/fixtures`), `mksample`, `bench`, the Go test server, libFuzzer harness |
@@ -174,6 +207,9 @@ ctest --test-dir build                                   # unit tests, plus a mu
 cmake -S . -B build-asan -DAPERTURE_SANITIZE=ON && cmake --build build-asan && ctest --test-dir build-asan
 cmake -S . -B build-fuzz -DAPERTURE_FUZZ=ON -DCMAKE_CXX_COMPILER=clang++ && build-fuzz/fuzz_decode   # libFuzzer, needs clang
 build/bench                                              # packets/second for decode and the store (use a Release build)
+sh tools/fuzz_afl.sh 600                                 # AFL++ with sanitizers, three targets (needs afl++ and clang)
+sh tools/compare_tcpdump.sh                              # same packets selected as tcpdump?
+sh tools/bench_capture.sh                                # capture drops compared with tcpdump
 ```
 
 ## Security note

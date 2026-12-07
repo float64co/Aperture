@@ -62,6 +62,12 @@ bool AfPacketSource::open(const std::string& iface, std::string& err) {
       return false;
     }
   }
+  if (promiscuous_ && !iface.empty()) {
+    packet_mreq mr{};
+    mr.mr_ifindex = static_cast<int>(if_nametoindex(iface.c_str()));
+    mr.mr_type = PACKET_MR_PROMISC;
+    ::setsockopt(fd_, SOL_PACKET, PACKET_ADD_MEMBERSHIP, &mr, sizeof mr);  // undone when the socket closes
+  }
   if (!ringV3_) {
     int on = 1;
     ::setsockopt(fd_, SOL_SOCKET, SO_TIMESTAMPNS, &on, sizeof on);  // kernel timestamps for the fallback path
@@ -118,7 +124,13 @@ void AfPacketSource::releaseBlock() {
 void AfPacketSource::pollStats() {
   auto now = std::chrono::steady_clock::now();
   if (now - lastStats_ < std::chrono::seconds(1)) return;
-  lastStats_ = now;
+  updateStats();
+}
+
+// AfPacketSource::updateStats reads the counter immediately.
+void AfPacketSource::updateStats() {
+  if (fd_ < 0) return;
+  lastStats_ = std::chrono::steady_clock::now();
   tpacket_stats_v3 st{};
   socklen_t len = sizeof st;
   if (ringV3_ && ::getsockopt(fd_, SOL_PACKET, PACKET_STATISTICS, &st, &len) == 0) {
@@ -169,6 +181,7 @@ bool AfPacketSource::nextRing(RawPacket& out, int timeoutMs) {
     out.data.assign(base, base + pkt_->tp_snaplen);
     out.wireLen = pkt_->tp_len;
     out.whole.clear();
+    out.unfiltered = !framed;
     const bool usable = framed || toEthernet(101, out.data, out.wireLen);  // tunnels deliver bare IP
     if ((pkt_->tp_status & TP_STATUS_VLAN_VALID) && out.data.size() >= 12) {
       // The kernel strips VLAN tags into the header; put the tag back so decoding sees what was on the wire.
@@ -217,6 +230,7 @@ bool AfPacketSource::nextPlain(RawPacket& out, int timeoutMs) {
   out.data.assign(buf_.begin(), buf_.begin() + static_cast<std::ptrdiff_t>(cap));
   out.wireLen = static_cast<std::uint32_t>(n);
   out.whole.clear();
+  out.unfiltered = !hasEthernet(from.sll_hatype);
   return hasEthernet(from.sll_hatype) || toEthernet(101, out.data, out.wireLen);
 }
 

@@ -1,0 +1,64 @@
+# (C) Float64 2016 MIT license
+
+name: CI
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: gcc, compiler: g++, sanitize: "OFF" }
+          - { name: clang, compiler: clang++, sanitize: "OFF" }
+          - { name: sanitizers, compiler: g++, sanitize: "ON" }
+    name: linux (${{ matrix.name }})
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libncurses-dev libpcap-dev tcpdump
+      - run: cmake -B build -DCMAKE_CXX_COMPILER=${{ matrix.compiler }} -DAPERTURE_SANITIZE=${{ matrix.sanitize }}
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
+      - run: sh tools/compare_tcpdump.sh build/aperture examples/*.pcap tests/fixtures/*.pcap
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -B build
+      - run: cmake --build build -j4
+      - run: ctest --test-dir build --output-on-failure
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build with build.bat
+        shell: cmd
+        run: |
+          set "VCPKG_ROOT=%VCPKG_INSTALLATION_ROOT%"
+          call build.bat
+      - name: Build and run the tests
+        shell: cmd
+        run: |
+          cmake --build build-win --config Release --parallel || exit /b 1
+          ctest --test-dir build-win -C Release --output-on-failure
+
+  fuzz:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libncurses-dev libpcap-dev afl++ clang llvm
+      - run: sh tools/fuzz_afl.sh 300
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: |
+            build-afl/out-*/default/crashes
+            build-afl/*.log

@@ -919,6 +919,7 @@ struct App {
       l("  addresses   host A  src host A  dst host A (IPs or learned names)    net 10.0.0.0/8    mac aa:bb:..");
       l("  ports       port 443    src port 80    dst port 8000-8100       sport / dport are shorthands");
       l("  other       len > 1000    ttl < 10    flag syn,ack    flow 3    marked    comment [\"text\"]    expert [\"text\"]    contains \"text\"    name example.com");
+      l("  fields      http.status >= 400    dns.qname contains \"example\"    tls.sni    (list in examples/README.md)");
       l("  combine     and  or  not  ( )   also && || !          examples:  tcp and port 443     not (arp or mdns)     http and contains \"password\"");
       h("Colours");
       for (int k = 0; k < static_cast<int>(Cat::Count); ++k) v.push_back({std::string("  ") + catLabel(static_cast<Cat>(k)), catAttr(static_cast<Cat>(k)), 0});
@@ -1344,7 +1345,7 @@ struct App {
       use_default_colors();
     }
     applyTheme(theme);
-    setBackground([this] { erase(); drawTitleBar(); });  // until there is a capture to show
+    setBackground([] { erase(); drawTitleBar(); });  // until there is a capture to show
     if (opt.mouse) mousemask(BUTTON1_CLICKED | BUTTON1_DOUBLE_CLICKED | BUTTON4_PRESSED | BUTTON5_PRESSED, nullptr);
 
     SessionOptions so;

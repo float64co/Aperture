@@ -23,6 +23,7 @@
 #include "core/flow_analysis.hpp"
 #include "core/intel_setup.hpp"
 #include "core/store.hpp"
+#include "dump/dump.hpp"
 #include "filter/filter.hpp"
 #include "session/session.hpp"
 #include "ui/app.hpp"
@@ -41,6 +42,7 @@ void usage(const char* argv0) {
   std::fprintf(stderr,
                "Aperture: a terminal packet sniffer\n\n"
                "usage: %s [options]\n"
+               "       %s dump [tcpdump options] [expression]   (aperture dump -h)\n"
                "  -i, --interface NAME   capture live on this interface (default: pick from a list)\n"
                "  -r, --read FILE        read a pcap/pcapng file instead of capturing\n"
                "  -c, --capture-filter EXPR   keep only matching packets (compiled to a kernel BPF filter where possible)\n"
@@ -67,7 +69,7 @@ void usage(const char* argv0) {
                "  -h, --help\n\n"
                "Live capture needs root or CAP_NET_RAW:  sudo %s   or   cmake --build build --target setcap\n"
                "Filter syntax and examples: examples/README.md   (press ? inside Aperture)\n",
-               argv0, argv0);
+               argv0, argv0, argv0);
 }
 
 // runText captures or replays without the UI. A Store is built only if a batch
@@ -164,6 +166,10 @@ int runText(const aperture::AppOptions& opt, const std::string& displayFilter, l
 
 // main parses the options and dispatches.
 int main(int argc, char** argv) {
+  // "aperture dump ..." (or a link named tcpdump) takes tcpdump's options instead.
+  const std::string self = argc > 0 ? argv[0] : "";
+  if (self.substr(self.find_last_of("/\\") + 1).rfind("tcpdump", 0) == 0) return aperture::runDump(argc, argv);
+  if (argc > 1 && !std::strcmp(argv[1], "dump")) return aperture::runDump(argc - 1, argv + 1);
   aperture::AppOptions opt;
   bool text = false;
   Batch batch;
@@ -187,9 +193,6 @@ int main(int argc, char** argv) {
     else if (is("-G")) opt.record.maxSeconds = std::strtod(arg(), nullptr);
     else if (is("-W")) opt.record.maxFiles = static_cast<unsigned>(std::strtoul(arg(), nullptr, 10));
     else if (is("--keylog")) opt.keylogFile = arg();
-    else if (is("-C")) opt.record.maxBytes = std::strtoull(arg(), nullptr, 10) * 1000000;
-    else if (is("-G")) opt.record.maxSeconds = std::strtod(arg(), nullptr);
-    else if (is("-W")) opt.record.maxFiles = static_cast<unsigned>(std::strtoul(arg(), nullptr, 10));
     else if (is("--blocklist")) opt.intel.blocklists.push_back(arg());
     else if (is("--geoip")) opt.intel.geoip = arg();
     else if (is("--allow-countries")) opt.intel.allowCountries = arg();

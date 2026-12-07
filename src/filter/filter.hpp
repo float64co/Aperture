@@ -33,14 +33,15 @@ struct FilterTarget {
 // pointers; every other kind is a leaf that tests a single property, using
 // whichever of the remaining fields that kind needs.
 struct FNode {
-  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment, Country, Asn };
+  enum Kind { And, Or, Not, True, Proto, Port, Host, Net, Mac, Len, Ttl, Contains, Name, Flag, Flow, Marked, Expert, Comment, Country, Asn, Field };
   enum Dir { Any, Src, Dst };
   Kind kind = True;
   std::shared_ptr<FNode> a, b;
   std::string text;     // proto name / host / needle (lower-case)
   Dir dir = Any;
   unsigned lo = 0, hi = 0;  // port range, flag mask, flow id, len/ttl value (lo)
-  char op = '=';            // = ! < > l(<=) g(>=)
+  char op = '=';            // = ! < > l(<=) g(>=); for a Field also c(contains) or ?(present)
+  std::string value;        // what a Field is compared with (lower-case)
   std::uint32_t netAddr = 0, netMask = 0;
 };
 

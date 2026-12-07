@@ -41,7 +41,7 @@ Keywords are case-insensitive. Combine terms with `and`, `or`, `not` (also `&&`,
 | Term | Matches |
 |---|---|
 | `tcp` `udp` `icmp` `icmpv6` `arp` `ip` `ipv6` | transport/network protocol |
-| `dns` `mdns` `http` `http2` `tls` `quic` `ssh` `irc` `dhcp` `ntp` `smb` `mqtt` `ftp` `pop3` `smtp` `imap` `telnet` `ssdp` | application protocol Aperture recognised in the payload (not just the port) |
+| `dns` `mdns` `http` `http2` `tls` `quic` `ssh` `irc` `dhcp` `ntp` `smb` `mqtt` `ftp` `pop3` `smtp` `imap` `telnet` `ssdp` `snmp` `ldap` `krb5` (`kerberos`) `stun` `sip` `rdp` `pgsql` `mysql` `redis` `lldp` `cdp` | application protocol Aperture recognised in the payload (not just the port) |
 | `port 443`, `port 8000-8100`, `src port 80`, `dst port 53` (`sport`/`dport`) | TCP/UDP ports |
 | `host 10.0.0.1`, `src host ...`, `dst host ...` | an address, or a hostname learned from DNS answers in the capture |
 | `net 192.168.0.0/16`, `src net`, `dst net` | IPv4 network |
@@ -59,6 +59,40 @@ Keywords are case-insensitive. Combine terms with `and`, `or`, `not` (also `&&`,
 | `true` | everything |
 
 Problems the `expert` filter knows: `retransmission`, `duplicate ack`, `out-of-order`, `zero window`, `reset`, `syn retransmission`, `keep-alive`.
+
+## Fields
+
+Dissectors also produce named values that a display filter can test:
+
+```
+http.status >= 400              dns.qname contains "evil"        tls.sni == example.com
+sip.method == invite            pgsql.query contains password    ldap.result == 49
+snmp.community                  not tls.sni and tls
+```
+
+A name alone asks whether the field is there. `=` and `!=` ignore case and compare numbers as numbers; `<` `>` `<=` `>=`
+need numbers; `contains` searches the value. When a packet has a field more than once (several DNS answers), any one may
+match, except for `!=`, which needs all of them to differ. `!=` does not match a packet without the field.
+
+| Protocol | Fields |
+|---|---|
+| DNS | `dns.qname` `dns.qtype` `dns.rcode` `dns.answer` |
+| HTTP | `http.method` `http.uri` `http.host` `http.status` `http.useragent` `http.server` `http.referer` `http.content_type` |
+| TLS | `tls.sni` `tls.version` `tls.cipher` `tls.ja3` `tls.subject` `tls.issuer` |
+| ICMP | `icmp.type` `icmp.orig_src` `icmp.orig_dst` `icmp.orig_dport` (the packet an error is about) |
+| DHCP, MQTT, SMB, IRC, SSH | `dhcp.type` `dhcp.hostname` `mqtt.type` `mqtt.topic` `smb.command` `irc.command` `ssh.banner` |
+| Text protocols | `ftp.line` `pop3.line` `imap.line` `smtp.line` `telnet.line` |
+| SNMP | `snmp.version` `snmp.community` `snmp.pdu` `snmp.oid` |
+| LDAP | `ldap.op` `ldap.dn` `ldap.result` |
+| Kerberos | `kerberos.type` `kerberos.cname` `kerberos.sname` `kerberos.realm` `kerberos.error` |
+| SIP | `sip.method` `sip.status` `sip.from` `sip.to` `sip.callid` `sip.useragent` |
+| STUN | `stun.type` `stun.username` `stun.software` `stun.mapped` `stun.error` |
+| RDP | `rdp.type` `rdp.user` `rdp.security` |
+| Databases | `pgsql.user` `pgsql.database` `pgsql.query` `pgsql.error` `mysql.version` `mysql.user` `mysql.query` `mysql.error` `redis.command` `redis.key` `redis.error` |
+| LLDP, CDP | `lldp.system` `lldp.port` `lldp.portdesc` `lldp.chassis` `lldp.description` `cdp.device` `cdp.port` `cdp.platform` `cdp.software` |
+
+Fields are read from what was captured, so a field can't be found in encrypted traffic (apart from TLS handshake
+facts), and in capture filters they run after the kernel, not in it.
 
 ## Capture filters (`-c`)
 

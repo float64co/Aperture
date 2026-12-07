@@ -37,6 +37,7 @@ class PcapngWriter {
  public:
   bool open(const std::string& path, std::string& err);
   void write(const RawPacket& p);
+  void flush() { out_.flush(); }
   void close();
   std::uint64_t bytesWritten() const { return bytes_; }
   ~PcapngWriter() { close(); }
@@ -51,6 +52,7 @@ class PcapWriter {
  public:
   bool open(const std::string& path, std::string& err);
   void write(const RawPacket& p);
+  void flush() { out_.flush(); }
   void close();
   std::uint64_t bytesWritten() const { return bytes_; }
   ~PcapWriter() { close(); }
@@ -74,6 +76,7 @@ class AnyWriter {
  public:
   bool open(const std::string& path, std::string& err);
   void write(const RawPacket& p) { if (ng_) pcapng_.write(p); else pcap_.write(p); }
+  void flush() { if (ng_) pcapng_.flush(); else pcap_.flush(); }
   void close() { pcapng_.close(); pcap_.close(); }
   std::uint64_t bytesWritten() const { return ng_ ? pcapng_.bytesWritten() : pcap_.bytesWritten(); }
 

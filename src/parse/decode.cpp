@@ -10,6 +10,7 @@
 
 #include "parse/decode.hpp"
 
+#include "dissect/dissectors.hpp"
 #include "parse/analyze.hpp"
 #include "parse/format.hpp"
 
@@ -188,7 +189,7 @@ void decodeArp(const u8* d, std::size_t n, PacketInfo& p) {
 
 // decode is the entry point: Ethernet first (with any VLAN tags), then
 // dispatch on the EtherType, then application-level analysis.
-PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen) {
+PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen, bool analyse) {
   PacketInfo p;
   if (n < 14) { p.proto = "?"; p.summary = "truncated frame"; return p; }
   p.src = fmtMac(d + 6);
@@ -205,11 +206,16 @@ PacketInfo decode(const u8* d, std::size_t n, std::size_t wireLen) {
     case 0x0800: decodeIPv4(d + off, n - off, off, p); break;
     case 0x86dd: decodeIPv6(d + off, n - off, off, p); break;
     case 0x0806: decodeArp(d + off, n - off, p); break;
+    case 0x88cc: dissect::analyzeLldp(d + off, n - off, p); break;
     default:
+      // CDP uses an 802.3 length in place of the type, then an LLC/SNAP header.
+      if (et <= 1500 && off + 8 <= n && d[off] == 0xaa && d[off + 1] == 0xaa && be32(d + off + 2) == 0x0300000c && be16(d + off + 6) == 0x2000 &&
+          dissect::analyzeCdp(d + off + 8, n - off - 8, p))
+        break;
       p.proto = "ETH";
       p.summary = "ethertype 0x" + hex(et, 4);
   }
-  analyze(d, n, wireLen, p);
+  if (analyse) analyze(d, n, wireLen, p);
   return p;
 }
 

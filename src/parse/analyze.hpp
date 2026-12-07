@@ -11,7 +11,10 @@ namespace aperture {
 // analyze fills p.notes and p.strings, and refines p.proto and p.summary, for a
 // frame that decode() has already split into layers.
 // Fills p.notes / p.strings and refines p.proto / p.summary (HTTP, TLS, DNS, ...).
-void analyze(const std::uint8_t* frame, std::size_t len, std::size_t wireLen, PacketInfo& p);
+// A message reassembled from several segments can be given in place of the
+// frame's own payload.
+void analyze(const std::uint8_t* frame, std::size_t len, std::size_t wireLen, PacketInfo& p, const std::uint8_t* message = nullptr,
+             std::size_t messageLen = 0);
 
 // Protocol analysis of one L4 payload. p.ipProto (and ports, for port-based protocols) must be set.
 // Used for packets as captured and for payloads that were decrypted afterwards.

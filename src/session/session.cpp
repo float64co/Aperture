@@ -75,6 +75,7 @@ void Session::run() {
     if (!pieces) raw.whole.clear();
     dp.info = decode(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen);
     if (pieces) dp.info.detail.push_back("IP: datagram reassembled from " + std::to_string(pieces) + " fragments");
+    messages_.add(raw.bytes().data(), raw.bytes().size(), pieces ? 0 : raw.wireLen, dp.info);
     // A lone fragment lacks the headers a filter looks at, so fragments are always
     // kept; dropping one would leave a recording with an incomplete datagram.
     if (filter_ && filter_->root() && !dp.info.fragment && !pieces) {

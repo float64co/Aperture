@@ -23,6 +23,8 @@ class AfPacketSource final : public CaptureSource {
   void close() override;
   bool setKernelFilter(const std::vector<BpfInsn>& prog, std::string& err) override;
   std::uint64_t drops() const override { return drops_; }
+  void updateStats() override;
+  void setPromiscuous(bool on) override { promiscuous_ = on; }
   std::string describe() const override { return desc_; }
   void setBufferMegabytes(unsigned mb) override { ringMb_ = mb < 1 ? 1 : mb > 1024 ? 1024 : mb; }
 
@@ -36,6 +38,7 @@ class AfPacketSource final : public CaptureSource {
   int fd_ = -1;
   int loIndex_ = 0;
   unsigned ringMb_ = 64;
+  bool promiscuous_ = false;
   std::string desc_;
   std::atomic<std::uint64_t> drops_{0};
   std::chrono::steady_clock::time_point lastStats_{};

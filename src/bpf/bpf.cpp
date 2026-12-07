@@ -68,6 +68,7 @@ KP cmpLen(char op, std::uint32_t k) {
 // IPv4 header or IPv6 header at 14.
 KP ip4() { return cmpAbs(2, 12, '=', 0x0800); }
 KP ip6() { return cmpAbs(2, 12, '=', 0x86dd); }
+KP arp() { return cmpAbs(2, 12, '=', 0x0806); }
 KP proto4(unsigned p) { return AND(ip4(), cmpAbs(1, 23, '=', p)); }
 KP proto6(unsigned p) { return AND(ip6(), cmpAbs(1, 20, '=', p)); }
 KP notFrag() { return cmpAbs(2, 20, '=', 0, 0x1fff); }
@@ -126,8 +127,10 @@ KP lowerLeaf(const FNode& n) {
         return r;
       };
       if (parseIpv4(n.text, a4)) {
-        KP s = side4(26), d = side4(30);
-        return AND(ip4(), n.dir == FNode::Src ? s : n.dir == FNode::Dst ? d : OR(s, d));
+        auto pick = [&](std::uint32_t s, std::uint32_t d) {
+          return n.dir == FNode::Src ? side4(s) : n.dir == FNode::Dst ? side4(d) : OR(side4(s), side4(d));
+        };
+        return OR(AND(ip4(), pick(26, 30)), AND(arp(), pick(28, 38)));
       }
       if (parseIpv6(n.text, a6)) {
         KP s = side6(22), d = side6(38);
@@ -139,8 +142,10 @@ KP lowerLeaf(const FNode& n) {
       auto side = [&](std::uint32_t off) {
         return n.netMask ? cmpAbs(4, off, '=', n.netAddr, n.netMask) : mkK(K::True);
       };
-      KP s = side(26), d = side(30);
-      return AND(ip4(), n.dir == FNode::Src ? s : n.dir == FNode::Dst ? d : OR(s, d));
+      auto pick = [&](std::uint32_t s, std::uint32_t d) {
+        return n.dir == FNode::Src ? side(s) : n.dir == FNode::Dst ? side(d) : OR(side(s), side(d));
+      };
+      return OR(AND(ip4(), pick(26, 30)), AND(arp(), pick(28, 38)));
     }
     case FNode::Mac: {
       unsigned m[6];

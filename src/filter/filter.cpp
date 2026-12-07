@@ -19,6 +19,7 @@
 #include <cstring>
 #include <fstream>
 
+#include "dissect/dissectors.hpp"
 #include "parse/addr.hpp"
 #include "parse/format.hpp"
 
@@ -87,6 +88,13 @@ bool tokenize(const std::string& s, std::vector<Tok>& out, std::string& err) {
   Tok e;
   e.col = s.size() + 1;
   out.push_back(e);
+  return true;
+}
+
+// integer reads a whole decimal number of sensible size.
+bool integer(const std::string& s, long long& v) {
+  if (s.empty() || s.size() > 18 || !std::all_of(s.begin(), s.end(), [](char c) { return std::isdigit(static_cast<unsigned char>(c)); })) return false;
+  v = std::stoll(s);
   return true;
 }
 
@@ -253,6 +261,31 @@ class Parser {
     return n;
   }
 
+  // fieldTerm parses "name", "name <op> value" or "name contains value", where
+  // name is a dissector field such as http.status.
+  NodeP fieldTerm(const Tok& w, const std::string& name) {
+    if (!dissect::knownField(name)) { err_ = "col " + std::to_string(w.col) + ": unknown field '" + w.text + "'"; return nullptr; }
+    auto n = mk(FNode::Field);
+    n->text = name;
+    n->op = '?';
+    if (cur().type == Tok::Op) {
+      const std::string o = next().text;
+      n->op = o == "=" || o == "==" ? '=' : o == "!=" ? '!' : o == ">" ? '>' : o == "<" ? '<' : o == ">=" ? 'g' : o == "<=" ? 'l' : 0;
+      if (!n->op) { err_ = "col " + std::to_string(t_[i_ - 1].col) + ": unknown operator '" + o + "'"; return nullptr; }
+    } else if (isWord("contains")) {
+      next();
+      n->op = 'c';
+    } else {
+      return n;
+    }
+    std::string v;
+    if (!wantWord(v, "a value")) return nullptr;
+    n->value = lower(v);
+    long long number = 0;
+    if (std::strchr("<>lg", n->op) && !integer(v, number)) { err_ = "col " + std::to_string(t_[i_ - 1].col) + ": '" + v + "' is not a number"; return nullptr; }
+    return n;
+  }
+
   // primary parses a parenthesised expression or a single term.
   NodeP primary() {
     if (cur().type == Tok::LParen) {
@@ -269,8 +302,9 @@ class Parser {
 
     static const char* protos[] = {"tcp", "udp", "icmp", "icmpv6", "arp", "ip", "ipv6", "dns", "mdns", "http", "tls", "ssh",
                                    "irc", "dhcp", "quic", "ntp", "smb", "mqtt", "ftp", "pop3", "smtp", "imap", "telnet",
-                                   "ssdp", "http2"};
-    std::string pk = k == "icmp6" ? "icmpv6" : k == "ip4" || k == "ipv4" ? "ip" : k == "ip6" ? "ipv6" : k == "ssl" ? "tls" : k;
+                                   "ssdp", "http2", "snmp", "ldap", "krb5", "stun", "sip", "rdp", "pgsql", "mysql", "redis",
+                                   "lldp", "cdp"};
+    std::string pk = k == "icmp6" ? "icmpv6" : k == "ip4" || k == "ipv4" ? "ip" : k == "ip6" ? "ipv6" : k == "ssl" ? "tls" : k == "kerberos" ? "krb5" : k == "postgres" ? "pgsql" : k;
     for (auto p : protos)
       if (pk == p) { auto n = mk(FNode::Proto); n->text = pk; return n; }
 
@@ -342,6 +376,7 @@ class Parser {
       }
       return n;
     }
+    if (k.find('.') != std::string::npos) return fieldTerm(w, k);
     err_ = "col " + std::to_string(w.col) + ": unknown term '" + w.text + "'";
     return nullptr;
   }
@@ -384,6 +419,28 @@ bool nameMatches(const std::string& name, const std::string& want) {
                        n[n.size() - want.size() - 1] == '.');
 }
 
+// fieldMatches tests a field term. A packet may hold a name several times: it
+// matches if any value does, except != which requires that none is equal.
+bool fieldMatches(const FNode& n, const PacketInfo& i) {
+  bool present = false;
+  for (const auto& f : i.fields) {
+    if (n.text != f.name) continue;
+    present = true;
+    if (n.op == '?') return true;
+    if (n.op == 'c') {
+      if (icontains(f.value, n.value)) return true;
+      continue;
+    }
+    long long a = 0, b = 0;
+    const bool numeric = integer(f.value, a) && integer(n.value, b);
+    const bool equal = numeric ? a == b : lower(f.value) == n.value;
+    if (n.op == '=' && equal) return true;
+    if (n.op == '!' && equal) return false;
+    if (numeric && ((n.op == '>' && a > b) || (n.op == '<' && a < b) || (n.op == 'g' && a >= b) || (n.op == 'l' && a <= b))) return true;
+  }
+  return n.op == '!' && present;
+}
+
 // eval walks the tree for one packet. And and Or short-circuit.
 bool eval(const FNode& n, const FilterTarget& t) {
   const PacketInfo& i = *t.info;
@@ -396,8 +453,8 @@ bool eval(const FNode& n, const FilterTarget& t) {
       const std::string& p = n.text;
       if (p == "tcp") return i.ipProto == 6;
       if (p == "udp") return i.ipProto == 17;
-      if (p == "icmp") return i.ipProto == 1;
-      if (p == "icmpv6") return i.ipProto == 58;
+      if (p == "icmp") return i.ipProto == 1 && !i.v6;
+      if (p == "icmpv6") return i.ipProto == 58 && i.v6;
       if (p == "arp") return i.proto == "ARP";
       if (p == "ip") return i.ipProto >= 0 && !i.v6;
       if (p == "ipv6") return i.v6;
@@ -444,6 +501,7 @@ bool eval(const FNode& n, const FilterTarget& t) {
       if (t.nameOf && i.ipProto >= 0) return icontains(t.nameOf(i.src), n.text) || icontains(t.nameOf(i.dst), n.text);
       return false;
     }
+    case FNode::Field: return fieldMatches(n, i);
     case FNode::Flag: return i.ipProto == 6 && (i.tcpFlags & n.lo) == n.lo;
     case FNode::Flow: return t.flowId == n.lo;
     case FNode::Marked: return t.marked;

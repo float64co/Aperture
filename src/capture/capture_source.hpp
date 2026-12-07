@@ -21,6 +21,7 @@ struct RawPacket {
   std::uint32_t wireLen = 0;       // original length on the wire
   std::string comment;             // user annotation (stored in pcapng files)
   std::vector<std::uint8_t> whole;  // if this fragment completed a datagram: the rebuilt frame
+  bool unfiltered = false;          // the kernel filter was not applied to this one
 
   // bytes is what was decoded, and what PacketInfo's offsets refer to. Files are
   // always written from data, which is what was really captured.
@@ -51,6 +52,8 @@ class CaptureSource {
   virtual bool finished() const { return false; }    // true once a file replay hits EOF
   virtual void setBufferMegabytes(unsigned) {}       // kernel capture buffer size; call before open()
   virtual std::string describe() const { return ""; }
+  virtual void setPromiscuous(bool) {}  // see traffic for other hosts; call before open()
+  virtual void updateStats() {}         // bring drops() up to date now
 };
 
 // Returns nullptr if no live backend exists for this platform.

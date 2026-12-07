@@ -21,6 +21,7 @@ class Recorder {
  public:
   bool open(const RecorderOptions& opt, std::string& err);
   bool write(const RawPacket& p);  // false on I/O error (see error())
+  void flush() { writer_.flush(); }
   void close();
   bool active() const { return active_; }
   const std::string& currentFile() const { return current_; }

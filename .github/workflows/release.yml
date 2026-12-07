@@ -1,0 +1,55 @@
+# (C) Float64 2016 MIT license
+
+# Builds packages for a version tag and attaches them to a draft release, which
+# a person then checks and publishes.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libncurses-dev libpcap-dev
+      - if: runner.os != 'Windows'
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j4
+          ctest --test-dir build --output-on-failure
+          cd build && cpack
+      - if: runner.os == 'Windows'
+        shell: cmd
+        run: |
+          set "VCPKG_ROOT=%VCPKG_INSTALLATION_ROOT%"
+          call build.bat || exit /b 1
+          cmake --build build-win --config Release --parallel || exit /b 1
+          cd build-win && cpack -C Release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-${{ matrix.os }}
+          path: |
+            build*/aperture*.tar.gz
+            build*/aperture*.deb
+            build*/aperture*.zip
+
+  draft:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+          merge-multiple: true
+      - run: find packages -type f -exec gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --title "$GITHUB_REF_NAME" {} +
+        env:
+          GH_TOKEN: ${{ github.token }}
