@@ -65,8 +65,16 @@ void applyTheme(int index) {
   init_pair(kWarn, COLOR_YELLOW, -1);
   init_pair(kInfo, COLOR_CYAN, -1);
   init_pair(kMenu, COLOR_WHITE, COLOR_BLACK);
+  init_pair(kMarked, COLOR_BLACK, COLOR_YELLOW);
+  init_pair(kMarkedSel, COLOR_WHITE, COLOR_MAGENTA);
   for (int c = 0; c < static_cast<int>(Cat::Count); ++c)
     init_pair(static_cast<short>(kCatBase + c), kThemes[gActive].cat[c].fg, -1);
+}
+
+// markedAttr keeps to weight and underline in the monochrome theme.
+int markedAttr(bool selected) {
+  if (gActive == 2) return A_REVERSE | A_UNDERLINE | (selected ? A_BOLD : 0);
+  return COLOR_PAIR(selected ? kMarkedSel : kMarked) | (selected ? A_BOLD : 0);
 }
 
 // catAttr is the attribute for a category in the active theme.

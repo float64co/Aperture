@@ -14,6 +14,8 @@ enum Pair {
   kTitle,      // blue on white: title bar
   kGood, kBad, kWarn, kInfo,  // accents: green / red / yellow / cyan
   kMenu,       // white on black: menu bar and drop-downs
+  kMarked,     // black on yellow: a marked packet's row
+  kMarkedSel,  // white on magenta: a marked row under the cursor
   kCatBase     // per-category pairs follow
 };
 
@@ -28,5 +30,7 @@ const char* themeName(int index);
 void applyTheme(int index);  // (re)initialises colour pairs; call after start_color()
 int catAttr(Cat c);          // curses attribute for a category in the active theme
 inline int rowAttr(const PacketInfo& i) { return catAttr(categorize(i)); }
+// markedAttr is the whole-row style of a marked packet, replacing the protocol colour.
+int markedAttr(bool selected);
 
 }  // namespace aperture

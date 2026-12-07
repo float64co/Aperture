@@ -107,12 +107,14 @@ void drawTitleBar(const std::string& crumb) {
 
 // runPager scrolls a list of lines, rebuilding it when the width changes.
 std::uint64_t runPager(const std::string& crumb, const std::function<std::vector<StyledLine>(int)>& build,
-                       bool selectable, const std::string& hint) {
+                       bool selectable, const std::string& hint, std::uint64_t startTag, int closeKey) {
   std::vector<StyledLine> lines = build(COLS);
   int top = 0, cur = 0;
   if (selectable) {
     while (cur < static_cast<int>(lines.size()) && !lines[static_cast<std::size_t>(cur)].tag) ++cur;
     if (cur >= static_cast<int>(lines.size())) cur = 0;
+    for (std::size_t i = 0; startTag && i < lines.size(); ++i)
+      if (lines[i].tag == startTag) cur = static_cast<int>(i);
   }
   int lastCols = COLS;
   timeout(200);  // not blocking: Windows resizes are found by polling
@@ -142,6 +144,7 @@ std::uint64_t runPager(const std::string& crumb, const std::function<std::vector
     refresh();
 
     int ch = readKey();
+    if (closeKey && ch == closeKey) { timeout(100); return 0; }
     MEVENT me;
     switch (ch) {
       case 'q': case 27: case KEY_BACKSPACE: case 127: case 8: case KEY_F(1): timeout(100); return 0;
@@ -244,7 +247,9 @@ bool readLine(const std::string& label, std::string& text, std::vector<std::stri
       pos = from + common.size();
       continue;
     }
-    if (ch == 27) break;
+    // Backspace is Esc everywhere, except that here it deletes while there is
+    // something to delete.
+    if (ch == 27 || ((ch == KEY_BACKSPACE || ch == 127 || ch == 8) && buf.empty())) break;
     if (ch == '\n' || ch == KEY_ENTER) {
       if (!validate || validate(buf).empty()) { accepted = true; break; }
       flash();
@@ -322,7 +327,7 @@ int pickList(const std::string& title, std::vector<std::string> items, int initi
     int ch = readKey();
     if (ch == KEY_RESIZE) { repaintBackground(); top = 0; continue; }
     if (ch == ERR) { if (refresh && refresh(items)) {} continue; }
-    if (ch == 'q' || ch == 27) break;
+    if (ch == 'q' || ch == 27 || ch == KEY_BACKSPACE || ch == 127 || ch == 8) break;
     if (ch == '\n' || ch == KEY_ENTER) { result = n ? sel : -1; break; }
     if (ch == KEY_DOWN || ch == 'j') sel = std::min(sel + 1, n - 1);
     else if (ch == KEY_UP || ch == 'k') sel = std::max(sel - 1, 0);

@@ -31,9 +31,10 @@ void setBackground(std::function<void()> paint);
 void drawTitleBar(const std::string& crumb = "");
 
 // Scrollable full-screen text view. Rebuilt on resize. Returns the `tag` of the line Enter was pressed on, else 0.
-// With `selectable`, a cursor moves over lines that have a non-zero tag.
+// closeKey, if given, also closes the view (the key that opened it).
+// With `selectable`, a cursor moves over lines that have a non-zero tag, starting at startTag if given.
 std::uint64_t runPager(const std::string& crumb, const std::function<std::vector<StyledLine>(int width)>& build,
-                       bool selectable, const std::string& hint);
+                       bool selectable, const std::string& hint, std::uint64_t startTag = 0, int closeKey = 0);
 
 // One-line editor on the bottom row with history and live validation.
 // `validate` returns "" if the text is acceptable, else an error message shown in red (Enter is refused).

@@ -148,14 +148,14 @@ Press `?` inside Aperture for the full list. The essentials:
 | `F10` or click the bar | menu bar: File, Capture, View, Packet, Filter, Help (every action also has a key); clicking the filter bar edits the filter |
 | `j` `k` `PgUp` `PgDn` `g` `G` | move (`G` also follows new packets); mouse click/wheel/double-click work too |
 | `/` | display filter, checked as you type; `Tab` completes field names, `Up`/`Down` = history |
-| `Esc` `Backspace` | clear the filter |
+| `Esc` `Backspace` | go back one step: undo the last filter, or return to the summary you came from. (While typing, `Backspace` deletes, and closes an empty line) |
 | `i` | summary: what is wrong in this capture |
-| `v` | filter on a value from the selected packet |
+| `v` | filter on a value from the selected packet, adding to the current filter or replacing it |
 | `P` | pick a preset filter (see `examples/filters.txt`) |
 | `f` `n` `N` | find text in packets / next / previous |
 | `Enter` | full-screen detail: layers, analysis, readable text, hex |
 | `Tab` | flows (conversations): state, bytes, problems; `Enter` filters to a flow, `t` follows its stream |
-| `t` | follow the TCP stream of the selected packet (client yellow, server cyan) |
+| `t` | follow the TCP stream of the selected packet (client yellow, server cyan); `t` again returns |
 | `s` | statistics: protocols, top hosts and ports, packets per second |
 | `F` | security findings: scans, floods, ARP spoofing, DNS tunneling, bad certificates... `Enter` jumps to the packet |
 | `E` | HTTP objects: every file downloaded in the capture; save one or all into a directory |
@@ -164,7 +164,7 @@ Press `?` inside Aperture for the full list. The essentials:
 | `;` | add a comment to a packet (kept when you save as `.pcapng`, searchable with the `comment` filter) |
 | `R` | start / stop recording new packets to a file |
 | `c` | cleartext credentials seen on the wire |
-| `m` `M` | mark a packet / jump to the next marked one |
+| `m` `M` | mark a packet (its row turns yellow, magenta while selected) / jump to the next marked one |
 | `x` `X` | hide the selected packet's flow / show hidden flows |
 | `w` `W` | save shown / marked packets as pcap |
 | `r` `d` `h` `L` `T` | time format, host names, hex dump, colour legend, theme |

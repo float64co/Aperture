@@ -222,6 +222,61 @@ struct App {
     return true;
   }
 
+  // ------------------------------------------------------------ going back
+  // Every narrowing of the view is remembered, so that Esc undoes one step.
+
+  struct Step {
+    std::string before;         // the filter in force until then
+    std::string crumb;          // what the step added, for the filter bar
+    bool replaced = false;      // the new filter did not build on the old one
+    bool fromSummary = false;   // going back reopens the summary...
+    std::string summaryLine;    // ...on this line (its filter)
+    std::uint64_t selNo = 0;    // where the cursor was
+    bool follow = false;
+  };
+  std::vector<Step> trail;
+
+  // narrow applies a filter as a step that can be undone. Applying "" ends the
+  // trail instead.
+  bool narrow(const std::string& expr, const std::string& crumb, bool replaced, bool fromSummary = false) {
+    Step step{store.filterText(), crumb, replaced, fromSummary, fromSummary ? expr : "", selNo, follow};
+    if (!applyFilter(expr)) return false;
+    if (expr.empty()) trail.clear();
+    else if (expr != step.before || fromSummary) {
+      if (trail.size() >= 64) trail.erase(trail.begin());
+      trail.push_back(std::move(step));
+    }
+    return true;
+  }
+
+  // goBack undoes the latest step. A filter that is not on the trail (given with
+  // -f) is simply cleared.
+  void goBack() {
+    if (trail.empty()) {
+      if (!store.filterText().empty()) applyFilter("");
+      return;
+    }
+    const Step step = trail.back();
+    trail.pop_back();
+    if (!applyFilter(step.before)) return;
+    follow = step.follow;
+    if (!follow && step.selNo) jumpToPacket(step.selNo);
+    setStatus(step.before.empty() ? "back: all packets" : "back: " + step.before, 2);
+    if (step.fromSummary) showSummary(step.summaryLine);
+  }
+
+  // breadcrumbs shows how the current filter was reached.
+  std::string breadcrumbs() const {
+    std::size_t from = trail.size();
+    while (from > 0) {
+      --from;
+      if (trail[from].replaced || trail[from].fromSummary) break;
+    }
+    std::string out = trail[from].fromSummary ? "summary" : "";
+    for (std::size_t i = from; i < trail.size(); ++i) out += (out.empty() ? "" : " > ") + trail[i].crumb;
+    return out;
+  }
+
   // loadPresets uses the first readable preset file, from the most specific
   // (command line) to the most general (installed copy).
   void loadPresets() {
@@ -319,7 +374,8 @@ struct App {
         {"Filter", {
             {"Edit display filter...", "/", key('/')},
             {"Preset filters...", "P", key('P')},
-            {"Clear filter", "Esc", [this] { applyFilter(""); }},
+            {"Back one step", "Esc", [this] { goBack(); }},
+            {"Clear filter", "", [this] { narrow("", "", true); }},
             {"Filter on a value...", "v", key('v')},
             sep(),
             {"Find text...", "f", key('f')},
@@ -412,7 +468,7 @@ struct App {
       if (ch == ERR || ch == KEY_RESIZE) continue;
       const auto& items = menus[static_cast<std::size_t>(mi)].items;
       const int n = static_cast<int>(items.size());
-      if (ch == 27 || ch == KEY_F(10) || ch == 'q') break;
+      if (ch == 27 || ch == KEY_BACKSPACE || ch == 127 || ch == 8 || ch == KEY_F(10) || ch == 'q') break;
       if (ch == KEY_LEFT) { mi = (mi + static_cast<int>(menus.size()) - 1) % static_cast<int>(menus.size()); sel = firstSel(mi); }
       else if (ch == KEY_RIGHT) { mi = (mi + 1) % static_cast<int>(menus.size()); sel = firstSel(mi); }
       else if (ch == KEY_DOWN || ch == 'j') { do sel = (sel + 1) % n; while (isSep(items[static_cast<std::size_t>(sel)])); }
@@ -553,6 +609,11 @@ struct App {
       int total = 0;
       for (auto& pr : parts) total += static_cast<int>(pr.first.size());
       int rx = std::max(10, COLS - total - 1);
+      if (!f.empty() && !trail.empty()) {
+        f = breadcrumbs() + "   (Esc: back)";
+        const std::size_t room = static_cast<std::size_t>(std::max(0, rx - 10));
+        if (f.size() > room && room > 3) f = "..." + f.substr(f.size() - (room - 3));  // keep the newest end
+      }
       if (f.empty()) { attron(A_DIM); mvprintw(2, 9, "none  (press / to filter, P for presets)"); attroff(A_DIM); }
       else { attron(COLOR_PAIR(kInfo) | A_BOLD); mvprintw(2, 9, "%.*s", std::max(0, rx - 10), f.c_str()); attroff(COLOR_PAIR(kInfo) | A_BOLD); }
       int x = rx;
@@ -607,7 +668,7 @@ struct App {
       const Captured* c = store.find(vis[static_cast<std::size_t>(i)]);
       if (!c) continue;
       const bool isSel = i == sel;
-      const int attr = rowAttr(c->info) | (isSel ? A_REVERSE : 0);
+      const int attr = c->marked ? markedAttr(isSel) : rowAttr(c->info) | (isSel ? A_REVERSE : 0);
       std::string ts;
       if (timeMode == 0) ts = fmtClock(c->raw.ts);
       else if (timeMode == 1) ts = padL(fmtSecs(secsBetween(store.firstTime(), c->raw.ts)), tw);
@@ -801,7 +862,7 @@ struct App {
       for (const StreamChunk& ch : chunks) appendChunkLines(v, ch, udp);  // wraps at the current width
       return v;
     };
-    runPager(title + ", flow #" + std::to_string(flowId), build, false, legend + "   j/k scroll   Backspace or q: back");
+    runPager(title + ", flow #" + std::to_string(flowId), build, false, legend + "   j/k scroll   t, Backspace or q: back", 0, 't');
   }
 
   // The next screens list credentials, findings and downloadable objects. Enter on
@@ -906,7 +967,7 @@ struct App {
       l("  space                      pause (packets keep buffering)       mouse: click, wheel, double-click for detail");
       l("  Tab                        flows view (top row / a = back to all packets)   s  statistics   c  cleartext credentials   ?  this help   q  quit");
       h("Finding things");
-      l("  i  summary: what is wrong in this capture     v  filter on a value from the selected packet     Esc or Backspace  clear the filter");
+      l("  i  summary: what is wrong in this capture     v  filter on a value from the selected packet     Esc or Backspace  go back one step");
       l("  /  display filter (live syntax check, Up/Down = history)    P  pick a preset filter from examples/filters.txt");
       l("  f  find text in packets     n / N  next / previous match");
       l("  F  security findings (scans, floods, ARP spoofing, DNS tunneling, certificates...)     E  HTTP objects: list and save downloaded files");
@@ -914,7 +975,7 @@ struct App {
       l("  K  load a TLS key log (SSLKEYLOGFILE): decrypts HTTPS, HTTP/2 and shows what is inside");
       l("  m  mark packet     M  next marked packet     x  hide the selected packet's flow     X  show hidden flows");
       h("Looking closer");
-      l("  Enter  full-screen detail (all layers, analysis, text, hex)       t  follow the TCP stream of this packet");
+      l("  Enter  full-screen detail (all layers, analysis, text, hex)       t  follow the TCP stream of this packet (t again to leave)");
       l("  h  show/hide hex dump       + / - / > / <  or  Shift+Down / Shift+Up  =  bigger / smaller packet list      [ ]  scroll the analysis panel");
       l("  r  time column: clock / since start / since previous       d  host names: off / from DNS in capture / + reverse lookups");
       l("  L  colour legend (on by default)     T  theme (" + std::string(themeName(0)) + ", " + themeName(1) + ", " + themeName(2) + ")");
@@ -929,7 +990,7 @@ struct App {
       l("  combine     and  or  not  ( )   also && || !          examples:  tcp and port 443     not (arp or mdns)     http and contains \"password\"");
       h("Colours");
       for (int k = 0; k < static_cast<int>(Cat::Count); ++k) v.push_back({std::string("  ") + catLabel(static_cast<Cat>(k)), catAttr(static_cast<Cat>(k)), 0});
-      l("  ('*' in the first column = marked, '!' = a TCP problem was detected on this packet)");
+      l("  ('*' and a yellow row = marked (magenta under the cursor), '!' = a TCP problem was detected on this packet)");
       return v;
     };
     runPager("Help", build, false, "j/k scroll   Backspace or q: back");
@@ -1089,15 +1150,18 @@ struct App {
         case 'g': case KEY_HOME: fsel = 0; break;
         case 'G': case KEY_END: fsel = total - 1; break;
         case 'a': case 'A':  // back to every packet
-          applyFilter("");
+          narrow("", "", true);
           follow = true;
           return;
         case 'o': flowSort = (flowSort + 1) % 5; break;
         case 'x': if (fsel > 0) { store.hideFlow(order[static_cast<std::size_t>(fsel - 1)]->id); setStatus("flow hidden from the packet list (X in packet view restores)"); } break;
         case 't': if (fsel > 0) { showStream(order[static_cast<std::size_t>(fsel - 1)]->id); timeout(100); } break;
         case '\n': case KEY_ENTER:
-          if (fsel == 0) { applyFilter(""); follow = true; return; }
-          applyFilter("flow " + std::to_string(order[static_cast<std::size_t>(fsel - 1)]->id));
+          if (fsel == 0) { narrow("", "", true); follow = true; return; }
+          {
+            const std::string flow = "flow " + std::to_string(order[static_cast<std::size_t>(fsel - 1)]->id);
+            narrow(flow, flow, true);
+          }
           follow = false;
           return;
         case KEY_MOUSE:
@@ -1125,12 +1189,12 @@ struct App {
         w.push_back(k);
       return w;
     }();
-    if (readLine("Filter (Tab completes):", text, filterHist, validate, &words)) applyFilter(text);
+    if (readLine("Filter (Tab completes):", text, filterHist, validate, &words)) narrow(text, text, true);
   }
 
   // showSummary answers "what's wrong here?". Enter on a line filters the packet
   // list down to what is behind it.
-  void showSummary() {
+  void showSummary(const std::string& startAt = "") {
     analyzer.pump(store);
     const std::vector<TriageSection> sections = triage(store);
     std::vector<std::string> filters;
@@ -1151,11 +1215,17 @@ struct App {
       }
       return v;
     };
-    const std::uint64_t chosen = runPager("Summary", build, true, "j/k move   Enter: show those packets   Backspace or q: all packets");
-    if (chosen && chosen <= filters.size() && applyFilter(filters[static_cast<std::size_t>(chosen - 1)])) {
-      follow = false;
-      jumpToIndex(0);
-      setStatus("filtered from the summary (Esc clears, i goes back to it)", 6);
+    std::uint64_t start = 0;
+    for (std::size_t i = 0; i < filters.size() && !start; ++i)
+      if (filters[i] == startAt) start = i + 1;
+    const std::uint64_t chosen = runPager("Summary", build, true, "j/k move   Enter: show those packets   Esc or Backspace: back", start);
+    if (chosen && chosen <= filters.size()) {
+      const std::string& expr = filters[static_cast<std::size_t>(chosen - 1)];
+      if (narrow(expr, expr, true, true)) {
+        follow = false;
+        jumpToIndex(0);
+        setStatus("from the summary (Esc goes back to it)", 6);
+      }
     }
   }
 
@@ -1186,7 +1256,16 @@ struct App {
     if (choices.empty()) { setStatus("nothing in this packet to filter on"); return; }
     const int pick = pickList("Filter on", choices, 0);
     timeout(100);
-    if (pick >= 0) applyFilter(choices[static_cast<std::size_t>(pick)]);
+    if (pick < 0) return;
+    const std::string& value = choices[static_cast<std::size_t>(pick)];
+    const std::string current = store.filterText();
+    if (current.empty()) { narrow(value, value, true); return; }
+    // Narrow what is shown, or start over with just this value.
+    const std::string both = "(" + current + ") and " + value;
+    const int how = pickList(value, {"Add to the current filter", "Replace the current filter"}, 0);
+    timeout(100);
+    if (how == 0) narrow(both, value, false);
+    else if (how == 1) narrow(value, value, true);
   }
 
   void promptFind(int dir) {
@@ -1214,7 +1293,7 @@ struct App {
     for (auto& p : presets) w = std::max(w, p.name.size());
     for (auto& p : presets) items.push_back(pad(p.name, static_cast<int>(w)) + "  " + p.expr);
     int i = pickList("Preset filters (" + presetsFrom + ")", items, 0);
-    if (i >= 0) applyFilter(presets[static_cast<std::size_t>(i)].expr);
+    if (i >= 0) narrow(presets[static_cast<std::size_t>(i)].expr, presets[static_cast<std::size_t>(i)].expr, true);
   }
 
   void savePackets(bool markedOnly) {
@@ -1308,9 +1387,7 @@ struct App {
       case '/': promptFilter(); break;
       case 'i': showSummary(); timeout(100); break;
       case 'v': filterOnValue(); break;
-      case 27: case KEY_BACKSPACE: case 127: case 8:
-        if (!store.filterText().empty()) { applyFilter(""); setStatus("filter cleared", 2); }
-        break;
+      case 27: case KEY_BACKSPACE: case 127: case 8: goBack(); break;
       case 'f': promptFind(1); break;
       case 'n': findNext(1); break;
       case 'N': findNext(-1); break;
